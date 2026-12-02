@@ -3,9 +3,12 @@
  * 代號換名稱、連結、固定說明文字都由這裡產生；同一份輸入永遠產出同樣的文字。
  */
 /// <reference lib="dom" />
-import { STAGE_COLORS, compressCodes, computeStages, renderGraphSvg, stageClass } from './plan-graph.ts';
+import { STAGE_COLORS, circled, compressCodes, computeFinishStages, computeStages, isHard, renderGraphSvg, stageClass } from './plan-graph.ts';
 export { compressCodes };
+import type { ImageEntry } from './plan-images.ts';
+import { figureVersionNote } from './plan-images.ts';
 import type { Block, Figure, Item, Mark, Plan, Question, Section, Source, Work } from './plan-schema.ts';
+import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL } from './plan-schema.ts';
 
 /** 產出檔的標記。plan.ts 只覆寫帶這個標記的檔案，不會蓋掉人寫的計畫。 */
 export const GENERATED_MARK = 'generated-by: plan-change/plan.ts';
@@ -30,19 +33,28 @@ const STAR_TABLE: [string, string][] = [
   ['★★★★★', '跨流程，而且協調或回歸成本高'],
 ];
 const STAGE_TIP = '第 ① 批不用等其他工作，可以馬上開工；之後每一批，要等前面批次交付它需要的東西。';
-const WAIT_TIP = '開工前要等的工作。括號裡標「串接」的，可以先開工，接上真實資料或元件時才需要對方完成。';
+const WAIT_TIP = '開工前要等的工作。標「部分」的只等對方先交出一部分，之後可以同時做；括號裡標「串接」的，可以先開工，接上真實資料或元件時才需要對方完成。';
 const GRAPH_TIPS = [
   '由左到右分批：同一批的工作可以同時開工。',
   '箭頭 A → B：B 開工前，要等 A 先交付箭頭上的東西（滑過箭頭可以看是什麼），不一定要 A 整項做完。',
   '能從其他箭頭推得的關係不重畫；要等很多項的工作直接寫在方塊上，例如「要等 T2–T12」。',
+  '點線：只等對方先交出一部分（線上寫是哪部分），之後兩項可以同時做，所以可能在同一批。',
   '滑過一項工作：只亮出它的箭頭，並顯示虛線。虛線表示可以先開工，接上真實資料或元件時才需要對方完成。',
   '點方塊打開那張工作卡。',
 ];
 const OWNER_TIP = '「負責」是建議的單一修改責任，還沒指派人員。';
-const DEVICE_LABEL = { mobile: '行動版', pc: 'PC', tablet: '600 平板', fold: '摺疊機內螢幕' } as const;
+const FINISH_TIP = '最早可以完成的批次：要等的工作（包括串接時才要的）都完成後，這項才算完成。';
+const IMPACT_TIPS = [
+  '擋開工：受影響的工作不能開始。',
+  '擋局部：可以先做其他部分，受影響的區塊、欄位或路徑要等；實作規則還沒定（例如缺值怎麼處理、資料怎麼接）屬於這級。',
+  '擋驗收：規則已定、可以做完，只有正式聯測或驗收要等真實資料或環境。',
+  '不擋本版：只影響日後。',
+];
 
-/** 批次用圈號：①②③…（最多 ⑳）。 */
-export const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
+/** 圖片清單；由 plan.ts 讀 images.json 後傳進來，用來在圖說後面加版本。 */
+let manifest: ImageEntry[] = [];
+
+export { circled };
 const APPENDIX_B_INTRO = '每題固定四欄：影響、背景、解除、可先做。';
 const APPENDIX_CODES_INTRO = '給追蹤與跟 AI 溝通用；正文不使用這些代號。HTML 版可以直接用「#代號」開到對應的卡片或題目。';
 
@@ -68,11 +80,13 @@ function appendixPages(plan: Plan): Pages['appendix'] {
 }
 
 function questionIntro(plan: Plan): string {
-  const blocking = plan.questions.filter((q) => q.blocking).length;
-  const later = plan.questions.length - blocking;
-  const tail = later ? `；另 ${later} 題不擋開工` : '';
-  return `共 ${plan.questions.length} 題，${blocking} 題會擋住對應的工作${tail}。每題的背景與可先做的工作見附錄「待確認追蹤」。`;
+  const counts = IMPACTS.map((k) => [k, plan.questions.filter((q) => q.impact === k).length] as const).filter(([, n]) => n > 0);
+  return `共 ${plan.questions.length} 題：${counts.map(([k, n]) => `${IMPACT_LABEL[k]} ${n} 題`).join('、')}。每題的背景與可先做的工作見附錄「待確認追蹤」。`;
 }
+
+
+const impactOf = (plan: Plan, id: string) => IMPACT_LABEL[plan.questions.find((q) => q.id === id)?.impact ?? 'start'];
+const impactTag = (impact: keyof typeof IMPACT_LABEL) => `<span class="tag imp-${impact}">${IMPACT_LABEL[impact]}</span>`;
 
 /* ───────────── Markdown ───────────── */
 
@@ -115,7 +129,8 @@ function mdFigure(f: Figure | undefined): string[] {
   const imgs = f.images.map((img) => `<img src="${img.src}" width="${img.width ?? 320}" alt="${DEVICE_LABEL[img.device]}：${img.alt}">`).join(' ');
   const missing = (f.missing ?? []).map((m) => `${DEVICE_LABEL[m.device]}沒有設計稿：${m.reason}`);
   const devices = f.images.map((img) => DEVICE_LABEL[img.device]).join('、');
-  return [imgs, '', `${devices}。${f.caption}`, ...missing.map((m) => `\n${m}`), ''];
+  const version = figureVersionNote(f, manifest);
+  return [imgs, '', `${devices}。${f.caption}`, ...(version ? [`\n版本：${version}`] : []), ...missing.map((m) => `\n${m}`), ''];
 }
 
 /** 可同時做：「名稱 (代號)」；withNote 時接上補充。 */
@@ -130,7 +145,8 @@ function mdQuestionImpact(plan: Plan, q: Question): string {
   return [names.join('、') || q.blocksNote, q.impactNote].filter(Boolean).join('。');
 }
 
-export function renderMarkdown(plan: Plan): string {
+export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {}): string {
+  manifest = opts.manifest ?? [];
   const out: string[] = [];
   const push = (...lines: string[]) => out.push(...lines);
   const pages = appendixPages(plan);
@@ -149,7 +165,7 @@ export function renderMarkdown(plan: Plan): string {
   push('| 問題 | 問誰 | 卡住哪些工作 |', '|---|---|---|');
   for (const q of ordered(plan)) {
     const blocks = q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '';
-    push(`| ${q.id}：${mdCell(q.ask)}${q.blocking ? '' : '（不擋開工）'} | ${mdCell(q.who)} | ${mdCell(blocks)} |`);
+    push(`| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(q.who)} | ${mdCell(blocks)} |`);
   }
   push('');
   push('### 範圍', '', '✅ **這張單要做**', '', ...mdItems(plan.scope.doing), '');
@@ -160,9 +176,10 @@ export function renderMarkdown(plan: Plan): string {
   push('### 會卡上線的路徑與外部等待', '', ...mdItems(plan.criticalPath), '');
 
   const stages = computeStages(plan.works);
-  push('## 2. 工作總覽', '', '| 代號 | 工作 | 難度 | 批次 | 要等 | 可同時做 |', '|---|---|---|---|---|---|');
-  for (const w of plan.works) push(`| ${w.id} | ${mdCell(w.name)} | ${stars(w.stars)} | ${circled(stages.get(w.id) ?? 1)} | ${depCodes(w)} | ${mdCell(parallelText(plan, w, false))} |`);
-  push('', `- **批次：**${STAGE_TIP}`, `- **要等：**${WAIT_TIP}`, `- **負責：**${OWNER_TIP}`, '- 分批流程圖只在 HTML 版。', '');
+  const finishes = computeFinishStages(plan.works);
+  push('## 2. 工作總覽', '', '| 代號 | 工作 | 難度 | 批次 | 完成 | 要等 | 可同時做 |', '|---|---|---|---|---|---|---|');
+  for (const w of plan.works) push(`| ${w.id} | ${mdCell(w.name)} | ${stars(w.stars)} | ${circled(stages.get(w.id) ?? 1)} | ${circled(finishes.get(w.id) ?? 1)} | ${depCodes(w)} | ${mdCell(parallelText(plan, w, false))} |`);
+  push('', `- **批次：**${STAGE_TIP}`, `- **完成：**${FINISH_TIP}`, `- **要等：**${WAIT_TIP}`, `- **負責：**${OWNER_TIP}`, '- 分批流程圖只在 HTML 版。', '');
   push('<details>', '<summary>星級怎麼算</summary>', '', '| 星級 | 意思 |', '|---|---|', ...STAR_TABLE.map(([k, v]) => `| ${k} | ${v} |`), '', '</details>', '');
 
   push('## 3. 工作卡', '');
@@ -178,7 +195,7 @@ export function renderMarkdown(plan: Plan): string {
 
   push(`## 附錄 ${letter('questions')}　待確認追蹤`, '', `${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})對應的一列回覆。` : ''}`, '');
   for (const q of ordered(plan)) {
-    push(`**${q.id} ${q.title}：${q.ask}**${q.blocking ? '' : '（不擋開工）'}`, '');
+    push(`**${q.id} ${q.title}：${q.ask}**（${IMPACT_LABEL[q.impact]}）`, '');
     push(`- 影響：${mdQuestionImpact(plan, q)}`);
     if (q.background) push(`- 背景：${q.background}`);
     if (q.resolve.length === 1 && !q.resolve[0].children) push(`- 解除：${q.resolve[0].text}`);
@@ -204,11 +221,11 @@ export function renderMarkdown(plan: Plan): string {
   return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
-/** 總表的「要等」：開工前要等的列代號，串接時才要的放括號。 */
+/** 總表的「要等」：開工前要等的列代號，只等一部分的標「部分」，串接時才要的放括號。 */
 function depCodes(w: Work): string {
-  const hard = w.dependsOn.filter((d) => !d.later).map((d) => d.id);
+  const now = w.dependsOn.filter((d) => !d.later).map((d) => (d.part ? `${d.id}（部分）` : d.id));
   const later = w.dependsOn.filter((d) => d.later).map((d) => d.id);
-  return [hard.join('、') || '—', later.length ? `（串接：${later.join('、')}）` : ''].join('');
+  return [now.join('、') || '—', later.length ? `（串接：${later.join('、')}）` : ''].join('');
 }
 
 /** 卡片的「要等」：代號、名稱與等的東西。同一件事等 4 項以上時只列代號區間。 */
@@ -220,9 +237,16 @@ function depNames(plan: Plan, w: Work, link = (id: string) => `${id} ${workName(
       .map(([note, ids]) => (ids.length >= 4 ? `${compressCodes(ids).join('、')}（${note}）` : ids.map((id) => `${link(id)}（${note}）`).join('、')))
       .join('、');
   };
-  const hard = w.dependsOn.filter((d) => !d.later);
+  const hard = w.dependsOn.filter(isHard);
+  const part = w.dependsOn.filter((d) => d.part);
   const later = w.dependsOn.filter((d) => d.later);
-  return [hard.length ? fmt(hard) : '不用等其他工作', later.length ? `串接時才要：${fmt(later)}` : ''].filter(Boolean).join('；');
+  return [
+    hard.length ? fmt(hard) : part.length ? '' : '不用等其他工作',
+    part.length ? `只等一部分，之後可同時做：${fmt(part)}` : '',
+    later.length ? `串接時才要：${fmt(later)}` : '',
+  ]
+    .filter(Boolean)
+    .join('；');
 }
 
 function mdSection(s: Section): string[] {
@@ -233,14 +257,18 @@ function mdWork(plan: Plan, w: Work): string[] {
   const lines: string[] = [`### ${w.id} ${w.name} ${stars(w.stars)}`, ''];
   lines.push(...mdFigure(w.figure));
   lines.push('**這項在做什麼**', '', w.summary, '');
-  const blocked = [w.blockedBy.map((id) => questionTitle(plan, id)).join('、'), w.blockedNote].filter(Boolean).join('；') || '無';
+  const blocked = [w.blockedBy.map((id) => `${questionTitle(plan, id)}（${impactOf(plan, id)}）`).join('、'), w.blockedNote].filter(Boolean).join('；') || '無';
+  const depBasis = w.dependsOn.filter((d) => d.basis).map((d) => `  - 依據（${d.id} ${workName(plan, d.id)}）：${d.basis}`);
+  const parBasis = w.parallelBasis ? [`  - 依據：${w.parallelBasis}`] : [];
   lines.push(
     '**負責與開工**',
     '',
     `- 負責：${w.owner}`,
     `- 開工條件：${[w.start, w.startNote].filter(Boolean).join('。')}`,
     `- 要等：${depNames(plan, w)}`,
+    ...depBasis,
     `- 可同時做：${parallelText(plan, w, true)}`,
+    ...parBasis,
     `- 卡住的問題：${blocked}`,
     '',
   );
@@ -322,7 +350,8 @@ function htmlFigure(f: Figure | undefined): string {
     .map((img, i) => `<button type="button" class="shot" data-i="${i}"><img src="${esc(resolveImage(img.src))}" alt="${esc(`${DEVICE_LABEL[img.device]}：${img.alt}`)}" style="max-width:${img.width ?? 320}px"><span class="dev">${DEVICE_LABEL[img.device]}</span></button>`)
     .join('');
   const missing = (f.missing ?? []).map((m) => `<div class="shot missing"><span class="dev">${DEVICE_LABEL[m.device]}</span>沒有設計稿：${esc(m.reason)}</div>`).join('');
-  return `<figure class="gallery">${shots}${missing}<figcaption>${inline(f.caption)}</figcaption></figure>`;
+  const version = figureVersionNote(f, manifest);
+  return `<figure class="gallery">${shots}${missing}<figcaption>${inline(f.caption)}${version ? `<br><span class="ver">版本：${esc(version)}</span>` : ''}</figcaption></figure>`;
 }
 
 const workLink = (plan: Plan, id: string) => `<a href="#${id}">${esc(workName(plan, id))}</a>`;
@@ -349,7 +378,7 @@ ${plan.guide ? `<dt>導讀</dt><dd><a href="${esc(plan.guide.href ?? '')}">${esc
   const qRows = ordered(plan)
     .map((q) => {
       const blocks = q.blocks.map((id) => workLink(plan, id)).join('、') || esc(q.blocksNote ?? '');
-      return `<tr><td><a href="#${q.id}"><span class="qid">${q.id}：</span>${inline(q.ask)}</a>${q.blocking ? '' : ' <span class="tag">不擋開工</span>'}</td><td>${inline(q.who)}</td><td>${blocks}</td></tr>`;
+      return `<tr><td><a href="#${q.id}"><span class="qid">${q.id}：</span>${inline(q.ask)}</a> ${impactTag(q.impact)}</td><td>${inline(q.who)}</td><td>${blocks}</td></tr>`;
     })
     .join('');
   pages.push({
@@ -358,7 +387,7 @@ ${plan.guide ? `<dt>導讀</dt><dd><a href="${esc(plan.guide.href ?? '')}">${esc
     group: '開始',
     body: `<h2>決策頁</h2>
 <p>${inline(questionIntro(plan))}${plan.crossTeamDraft ? ` 可直接轉貼的版本：<a href="${esc(plan.crossTeamDraft.href ?? '')}">${esc(plan.crossTeamDraft.label)}</a>` : ''}</p>
-<table class="questions"><thead><tr><th>問題</th><th>問誰</th><th>卡住哪些工作</th></tr></thead><tbody>${qRows}</tbody></table>
+<table class="questions"><thead><tr><th>問題${tip(`<ul>${IMPACT_TIPS.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`, print)}</th><th>問誰</th><th>卡住哪些工作</th></tr></thead><tbody>${qRows}</tbody></table>
 <h3>範圍</h3><h4><span class="mark done">定案</span>這張單要做</h4>${htmlItems(plan.scope.doing)}
 ${plan.scope.notDoing.length ? `<h4>不在這張單</h4>${htmlItems(plan.scope.notDoing)}` : ''}
 ${plan.scope.rationale.length ? `<h4>取捨依據</h4>${htmlItems(plan.scope.rationale)}` : ''}${htmlSources(plan.scope.sources)}
@@ -367,35 +396,40 @@ ${plan.settled.items.length ? `<h3>已定案的重點</h3>${htmlItems(plan.settl
   });
 
   const stages = computeStages(plan.works);
+  const finishes = computeFinishStages(plan.works);
   const depLinks = (w: Work) => {
     const a = (id: string) => `<a href="#${id}" title="${esc(workName(plan, id))}">${id}</a>`;
-    const hard = w.dependsOn.filter((d) => !d.later).map((d) => a(d.id));
+    const now = w.dependsOn.filter((d) => !d.later).map((d) => (d.part ? `${a(d.id)}<span class="later">（部分）</span>` : a(d.id)));
     const later = w.dependsOn.filter((d) => d.later).map((d) => a(d.id));
-    return `${hard.join('、') || '—'}${later.length ? ` <span class="later">（串接：${later.join('、')}）</span>` : ''}`;
+    return `${now.join('、') || '—'}${later.length ? ` <span class="later">（串接：${later.join('、')}）</span>` : ''}`;
   };
   const parCell = (w: Work) =>
     w.parallelWith.length ? w.parallelWith.map((id) => `${esc(workName(plan, id))} <a href="#${id}" class="ref">(${id})</a>`).join('、') : inline(w.parallelNote ?? '—');
   const wRows = plan.works
-    .map((w) => `<tr><td class="code-col"><a href="#${w.id}">${w.id}</a></td><td><a href="#${w.id}">${esc(w.name)}</a></td><td class="stars">${stars(w.stars)}</td><td class="batch ${stageClass(stages.get(w.id) ?? 1)}">${circled(stages.get(w.id) ?? 1)}</td><td>${depLinks(w)}</td><td>${parCell(w)}</td></tr>`)
+    .map((w) => `<tr><td class="code-col"><a href="#${w.id}">${w.id}</a></td><td><a href="#${w.id}">${esc(w.name)}</a></td><td class="stars">${stars(w.stars)}</td><td class="batch ${stageClass(stages.get(w.id) ?? 1)}">${circled(stages.get(w.id) ?? 1)}</td><td class="batch ${stageClass(finishes.get(w.id) ?? 1)}">${circled(finishes.get(w.id) ?? 1)}</td><td>${depLinks(w)}</td><td>${parCell(w)}</td></tr>`)
     .join('');
   const starRows = STAR_TABLE.map(([k, v]) => `<tr><td class="stars">${k}</td><td>${esc(v)}</td></tr>`).join('');
   pages.push({
     id: 'overview',
     nav: '工作總覽',
     group: '開始',
-    body: `<h2>工作總覽</h2><table class="overview"><thead><tr><th class="nowrap">代號</th><th>工作</th><th>難度</th><th class="nowrap">批次${tip(esc(STAGE_TIP), print)}</th><th class="nowrap">要等${tip(esc(WAIT_TIP), print)}</th><th>可同時做</th></tr></thead><tbody>${wRows}</tbody></table>
+    body: `<h2>工作總覽</h2><table class="overview"><thead><tr><th class="nowrap">代號</th><th>工作</th><th>難度</th><th class="nowrap">批次${tip(esc(STAGE_TIP), print)}</th><th class="nowrap">完成${tip(esc(FINISH_TIP), print)}</th><th class="nowrap">要等${tip(esc(WAIT_TIP), print)}</th><th>可同時做</th></tr></thead><tbody>${wRows}</tbody></table>
 <h3>分批流程圖${tip(`<ul>${GRAPH_TIPS.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`, print)}</h3>${renderGraphSvg(plan.works)}
 <details class="stars-box"${print ? ' open' : ''}><summary>星級怎麼算</summary><table class="star-table"><thead><tr><th>星級</th><th>意思</th></tr></thead><tbody>${starRows}</tbody></table></details>`,
   });
 
   for (const w of plan.works) {
-    const blocked = [w.blockedBy.map((id) => questionLink(plan, id)).join('、'), w.blockedNote ? inline(w.blockedNote) : ''].filter(Boolean).join('；') || '無';
+    const blocked = [w.blockedBy.map((id) => `${questionLink(plan, id)} ${impactTag(plan.questions.find((q) => q.id === id)?.impact ?? 'start')}`).join('、'), w.blockedNote ? inline(w.blockedNote) : ''].filter(Boolean).join('；') || '無';
+    const depTip = w.dependsOn.some((d) => d.basis)
+      ? tip(`<ul>${w.dependsOn.filter((d) => d.basis).map((d) => `<li><b>${d.id} ${esc(workName(plan, d.id))}</b>：${inline(d.basis ?? '')}</li>`).join('')}</ul>`, print)
+      : '';
+    const parTip = w.parallelBasis ? tip(inline(w.parallelBasis), print) : '';
     const main = `<p class="summary">${inline(w.summary)}</p>
 <h3>負責與開工</h3><dl class="facts">
 <dt>負責${tip(esc(OWNER_TIP), print)}</dt><dd>${inline(w.owner)}</dd>
 <dt>開工條件</dt><dd>${inline([w.start, w.startNote].filter(Boolean).join('。'))}</dd>
-<dt>要等</dt><dd>${depNames(plan, w, (id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`)}</dd>
-<dt>可同時做</dt><dd>${w.parallelWith.map((id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`).join('、')}${w.parallelWith.length && w.parallelNote ? '。' : ''}${w.parallelNote ? inline(w.parallelNote) : ''}</dd>
+<dt>要等${depTip}</dt><dd>${depNames(plan, w, (id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`)}</dd>
+<dt>可同時做${parTip}</dt><dd>${w.parallelWith.map((id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`).join('、')}${w.parallelWith.length && w.parallelNote ? '。' : ''}${w.parallelNote ? inline(w.parallelNote) : ''}</dd>
 <dt>卡住的問題</dt><dd>${blocked}</dd></dl>
 <h3>重點</h3>${htmlItems(w.keyPoints)}
 ${w.details ? `<details${print ? ' open' : ''}><summary>${esc(w.details.title)}</summary>${htmlBlocks(w.details.blocks)}</details>` : ''}
@@ -423,7 +457,7 @@ ${w.details ? `<details${print ? ' open' : ''}><summary>${esc(w.details.title)}<
       body = `<p>${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是<a href="${esc(plan.crossTeamDraft.href ?? '')}">${esc(plan.crossTeamDraft.label)}</a>對應的一列回覆。` : ''}</p>${ordered(plan)
         .map((q) => {
           const impact = [q.blocks.map((id) => workLink(plan, id)).join('、') || esc(q.blocksNote ?? ''), q.impactNote ? inline(q.impactNote) : ''].filter(Boolean).join('。');
-          return `<div class="question" id="${q.id}"><h3><span class="code">${q.id}</span>${esc(q.title)}${q.blocking ? '' : ' <span class="tag">不擋開工</span>'}</h3><p class="ask">${inline(q.ask)}</p><dl class="facts">
+          return `<div class="question" id="${q.id}"><h3><span class="code">${q.id}</span>${esc(q.title)} ${impactTag(q.impact)}</h3><p class="ask">${inline(q.ask)}</p><dl class="facts">
 <dt>問誰</dt><dd>${inline(q.who)}</dd><dt>影響</dt><dd>${impact}</dd>${q.background ? `<dt>背景</dt><dd>${inline(q.background)}</dd>` : ''}
 <dt>解除</dt><dd>${q.resolve.length === 1 && !q.resolve[0].children ? inline(q.resolve[0].text) : htmlItems(q.resolve)}</dd><dt>可先做</dt><dd>${inline(q.canDoNow)}</dd></dl></div>`;
         })
@@ -493,6 +527,9 @@ ul.checks{list-style:none;padding-left:0}ul.checks li{display:flex;gap:8px;align
 .mark{display:inline-block;font-size:12px;line-height:1.6;padding:0 7px;margin-right:6px;border-radius:10px;font-weight:600;vertical-align:1px}
 .mark.done{background:#e6f4ec;color:var(--accent)}.mark.suggest{background:#fff3e0;color:var(--warn)}.mark.open{background:#f1eafd;color:var(--open)}
 .tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:0 6px}
+.tag.imp-start{color:#8f4a3f;background:#f6ebe8;border-color:#e2c4bd}.tag.imp-part{color:#86683a;background:#f6f0e4;border-color:#e3d3b3}
+.tag.imp-finish{color:#55697d;background:#ecf0f4;border-color:#c9d3dd}.tag.imp-later{color:#7a7f86;background:#f3f4f5;border-color:#dcdfe3}
+figcaption .ver{color:var(--muted)}
 .question{padding:6px 0 14px;border-bottom:1px solid var(--line)}.question .ask{margin:0 0 6px}
 .sources{font-size:13px;color:var(--muted);margin-top:24px}
 .note{font-size:14px;color:var(--muted)}
@@ -531,7 +568,7 @@ h3 .code{font-size:12px;padding:4px 7px}td.code-col{font:600 13px ui-monospace,S
 .star-table{width:auto}.star-table td.stars{padding-right:24px}
 .dag-wrap{overflow:auto;margin:8px 0 16px;border:1px solid var(--line);border-radius:10px;padding:8px;background:#fcfcfd}
 .dag{display:block;max-width:100%;height:auto}.dag .stage{font-size:12px;font-weight:600;fill:var(--muted)}
-.dag .e{fill:none;stroke:#8c959f;stroke-width:1.3;marker-end:url(#arrow);transition:opacity .15s}.dag .later .e{stroke-dasharray:5 4;opacity:0}
+.dag .e{fill:none;stroke:#8c959f;stroke-width:1.3;marker-end:url(#arrow);transition:opacity .15s}.dag .later .e{stroke-dasharray:5 4;opacity:0}.dag .part .e{stroke-dasharray:1.5 3;stroke-linecap:round}
 .dag .hit{fill:none;stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:help}.dag .later .hit{pointer-events:none}
 .dag .eg:hover .e{opacity:1;stroke:var(--accent);stroke-width:2}
 .dag .lbl{opacity:0;font-size:12px;font-weight:600;fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round;pointer-events:none;transition:opacity .15s}
@@ -680,8 +717,9 @@ function planPager(): void {
   if (!show(fromUrl())) show('');
 }
 
-export function renderHtml(plan: Plan, opts: { print?: boolean; image?: ImageResolver } = {}): string {
+export function renderHtml(plan: Plan, opts: { print?: boolean; image?: ImageResolver; manifest?: ImageEntry[] } = {}): string {
   const print = Boolean(opts.print);
+  manifest = opts.manifest ?? [];
   resolveImage = opts.image ?? ((src) => src);
   const pages = buildPages(plan, print);
   const groups = [...new Set(pages.map((p) => p.group))];

@@ -8,6 +8,10 @@ import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts'
 import { compressCodes, inline, renderHtml, renderMarkdown } from '../../skills/plan-change/scripts/plan-render.ts';
 import type { Plan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { validatePlan } from '../../skills/plan-change/scripts/plan-schema.ts';
+import { addImage, checkImages, loadManifest } from '../../skills/plan-change/scripts/plan-images.ts';
+import { checkCoverage, checkQuotes, extractAtoms } from '../../skills/plan-change/scripts/plan-coverage.ts';
+import { computeFinishStages } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { embedImage, parseFlags } from '../../skills/plan-change/scripts/plan.ts';
 import { computeStages, drawnHardEdges, findCycles, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
 
 function fixtureDir(): string {
@@ -15,6 +19,8 @@ function fixtureDir(): string {
   mkdirSync(join(dir, 'img'));
   writeFileSync(join(dir, 'img', 'home.png'), 'png');
   writeFileSync(join(dir, 'guide.md'), '# guide');
+  writeFileSync(join(dir, 'spec.md'), '# 規格\n\n路由與首頁可以並行。\n\n首頁要等路由的\n導覽資料，再接上首頁。\n');
+  addImage(dir, { file: 'img/home.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '111' });
   return dir;
 }
 
@@ -27,8 +33,8 @@ function plan(): Plan {
     revision: { label: '審閱版 1', changes: '首版。' },
     guide: { label: '導讀', href: 'guide.md' },
     questions: [
-      { id: 'Q1', title: '側欄去向', ask: 'PC 側欄要去哪？', who: 'PM', blocks: ['T1'], blocking: true, resolve: [{ text: 'PM 回覆去向。' }], canDoNow: '已定的路徑。' },
-      { id: 'Q2', title: '日後接入', ask: '日後接入的規格？', who: '平台', blocks: [], blocksNote: '只影響日後', blocking: false, resolve: [{ text: '平台提供規格。' }], canDoNow: '版型。' },
+      { id: 'Q1', title: '側欄去向', ask: 'PC 側欄要去哪？', who: 'PM', blocks: ['T1'], impact: 'part', resolve: [{ text: 'PM 回覆去向。' }], canDoNow: '已定的路徑。' },
+      { id: 'Q2', title: '日後接入', ask: '日後接入的規格？', who: '平台', blocks: [], blocksNote: '只影響日後', impact: 'later', resolve: [{ text: '平台提供規格。' }], canDoNow: '版型。' },
     ],
     scope: { doing: [{ text: '首頁改版。' }], notDoing: [{ text: '原生 App。' }], rationale: [], sources: [{ label: '規格', href: 'https://example.com/spec' }] },
     settled: { items: [{ text: '入口依牌照決定。', mark: 'done' }], sources: [] },
@@ -42,6 +48,7 @@ function plan(): Plan {
         owner: '前端導覽。',
         start: '導覽契約確定',
         parallelWith: ['T2'],
+        parallelBasis: '規格寫「路由與首頁可以並行」。',
         blockedBy: ['Q1'],
         dependsOn: [],
         figure: { images: [{ src: 'img/home.png', alt: '首頁設計稿', device: 'mobile' }], missing: [{ device: 'pc', reason: 'PC 沒有這個入口' }], caption: '設計稿 11/27 版。' },
@@ -61,7 +68,7 @@ function plan(): Plan {
         parallelWith: [],
         parallelNote: '案例可先準備',
         blockedBy: [],
-        dependsOn: [{ id: 'T1', note: '導覽資料' }],
+        dependsOn: [{ id: 'T1', note: '導覽資料', basis: '規格寫「首頁要等路由的導覽資料」。' }],
         keyPoints: [{ text: '各區各自判定。' }],
         acceptance: ['各區空與錯誤各自處理。'],
         risk: '區塊多。',
@@ -73,6 +80,7 @@ function plan(): Plan {
     baseline: { items: [{ text: '本機 `main abc123`。' }], sources: [] },
     requirements: [{ id: 'R1', name: '入口', expected: '各到正確目的地', works: ['T1'] }],
     apis: [{ id: '#2', name: '清單 API', path: '/slot/detail' }],
+    coverage: { sources: ['spec.md'], omissions: [] },
   };
 }
 
@@ -155,7 +163,7 @@ test('render writes md and html next to plan.json, and refuses an invalid plan',
   const dir = fixtureDir();
   const path = join(dir, 'DEMO-1-plan.json');
   writeFileSync(path, JSON.stringify(plan()));
-  assert.deepEqual(checkPlan(path), []);
+  assert.deepEqual(checkPlan(path), { ok: true, errors: [], warnings: [], coverageTotal: 0 });
   const result = renderPlan(path);
   assert.equal(result.ok, true);
   assert.deepEqual(result.files, [join(dir, 'DEMO-1-plan.md'), join(dir, 'DEMO-1-plan.html')]);
@@ -189,7 +197,7 @@ test('render never overwrites a file it did not generate', () => {
   writeFileSync(join(dir, 'DEMO-1-plan.md'), '# 人寫的計畫\n');
   const refused = renderPlan(path);
   assert.equal(refused.ok, false);
-  assert.match(refused.issues[0].message, /不是 plan.ts 產生的/);
+  assert.match(refused.errors[0].message, /不是 plan.ts 產生的/);
   assert.equal(readFileSync(join(dir, 'DEMO-1-plan.md'), 'utf8'), '# 人寫的計畫\n');
   assert.ok(!existsSync(join(dir, 'DEMO-1-plan.html')));
 });
@@ -270,14 +278,14 @@ test('the batch graph is drawn by the script with links, solid and dashed edges'
 test('codes are shown in tables and headings by the script', () => {
   const md = renderMarkdown(plan());
   assert.match(md, /\| 問題 \| 問誰 \| 卡住哪些工作 \|/);
-  assert.match(md, /\| Q1：PC 側欄要去哪？ \| PM \|/);
-  assert.match(md, /\| T2 \| 首頁 \| ★★★ \| ② \| T1 \| 案例可先準備 \|/);
-  assert.match(md, /\| T1 \| 路由 \| ★★★★ \| ① \| — \| 首頁 \(T2\) \|/);
+  assert.match(md, /\| Q1：PC 側欄要去哪？（擋局部） \| PM \|/);
+  assert.match(md, /\| T2 \| 首頁 \| ★★★ \| ② \| ② \| T1 \| 案例可先準備 \|/);
+  assert.match(md, /\| T1 \| 路由 \| ★★★★ \| ① \| ① \| — \| 首頁 \(T2\) \|/);
   assert.match(md, /### T1 路由 ★★★★/);
   assert.match(md, /- 要等：T1 路由（導覽資料）/);
   assert.match(md, /\| ★★★★★ \| 跨流程，而且協調或回歸成本高 \|/);
   const html = renderHtml(plan());
-  assert.match(html, /<th>問題<\/th><th>問誰<\/th>/);
+  assert.match(html, /<th>問題<details class="tip">[\s\S]*?<\/details><\/th><th>問誰<\/th>/);
   assert.match(html, /<span class="qid">Q1：<\/span>PC 側欄要去哪？/);
   assert.match(html, /<td class="batch s1">①<\/td>/);
   assert.match(html, /首頁 <a href="#T2" class="ref">\(T2\)<\/a>/);
@@ -355,4 +363,211 @@ test('batches 1 to 5 get their own color, later batches use the normal text colo
   const html = renderHtml(plan());
   assert.match(html, /\.s1\{--sc:#6f87a0\}.*\.s5\{--sc:#b39f7a\}/s);
   assert.match(html, /<td class="batch s1">①<\/td>/);
+});
+
+test('questions use four impact levels, shown as tags and counted in the intro', () => {
+  assert.ok(issuesOf((p) => ((p.questions[0] as { impact: string }).impact = 'maybe')).some((i) => i.path === 'questions[0].impact'));
+  const md = renderMarkdown(plan());
+  assert.match(md, /共 2 題：擋局部 1 題、不擋本版 1 題。/);
+  assert.match(md, /- 卡住的問題：側欄去向（擋局部）/);
+  const html = renderHtml(plan());
+  assert.match(html, /<span class="tag imp-part">擋局部<\/span>/);
+  assert.match(html, /<li>擋驗收：規則已定、可以做完，只有正式聯測或驗收要等真實資料或環境。<\/li>/);
+  assert.match(html, /<li>擋局部：[^<]*實作規則還沒定[^<]*<\/li>/);
+});
+
+test('dependencies and parallel work need a basis, shown next to them', () => {
+  assert.ok(issuesOf((p) => delete p.works[1].dependsOn[0].basis).some((i) => i.path === 'works[1].dependsOn[0].basis'));
+  assert.ok(issuesOf((p) => delete p.works[0].parallelBasis).some((i) => i.path === 'works[0].parallelBasis'));
+  const md = renderMarkdown(plan());
+  assert.match(md, /  - 依據（T1 路由）：規格寫「首頁要等路由的導覽資料」。/);
+  assert.match(md, /  - 依據：規格寫「路由與首頁可以並行」。/);
+  assert.match(renderHtml(plan()), /<dt>要等<details class="tip"><summary aria-label="說明">!<\/summary><div class="tip-body"><ul><li><b>T1 路由<\/b>：規格寫「首頁要等路由的導覽資料」。/);
+});
+
+test('the earliest finishing batch counts dependencies needed only for wiring', () => {
+  const nodes = [
+    { id: 'T1', name: '資料', stars: 3, dependsOn: [] },
+    { id: 'T2', name: '獎池', stars: 3, dependsOn: [{ id: 'T1', note: '格式' }] },
+    { id: 'T3', name: '首頁', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '獎池', later: true }] },
+    { id: 'T4', name: '整合', stars: 5, dependsOn: [{ id: 'T3', note: '完成', later: true }] },
+  ];
+  assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 3, T4: 4 });
+  assert.match(renderGraphSvg(nodes), /T4 · ★★★★★ · 完成④/);
+});
+
+test('coverage: every checkable fragment of the source is in the plan or explained', () => {
+  const dir = fixtureDir();
+  writeFileSync(join(dir, 'old.md'), '舊計畫：用 `limit=9` 取前 9 名，門檻 96%，「依牌照進站」。\n```text\n「圖裡的字」\n```\n');
+  assert.deepEqual(extractAtoms('a `x` 「y」 [z](https://e.com) 96% 500ms 2.1 節'), ['x', 'y', 'https://e.com', '96%', '500ms']);
+  const p = plan();
+  p.coverage = { sources: ['old.md'], omissions: [] };
+  const md = renderMarkdown(p);
+  const result = checkCoverage(p, dir, md);
+  assert.equal(result.total, 3);
+  assert.deepEqual(result.errors.map((e) => e.message.match(/「(.+?)」/)?.[1]), ['limit=9', '96%', '依牌照進站']);
+  p.coverage.omissions = [
+    { item: 'limit=9', reason: '屬實作細節，留在原計畫' },
+    { item: '96%', reason: '熱冷門檻在規格' },
+    { item: '依牌照進站', reason: '已改寫成牌照分流' },
+    { item: '不存在的片段', reason: '測試' },
+  ];
+  const explained = checkCoverage(p, dir, md);
+  assert.deepEqual(explained.errors, []);
+  assert.ok(explained.warnings.some((w) => w.message.includes('不是原始資料裡的片段')));
+  assert.ok(issuesOf((q) => (q.coverage = { sources: ['missing.md'], omissions: [] })).some((i) => i.path.startsWith('coverage.sources')));
+  assert.ok(issuesOf((q) => (q.coverage = { sources: ['guide.md'], omissions: [{ item: 'x', reason: '' }] })).some((i) => i.path === 'coverage.omissions[0].reason'));
+});
+
+test('images must be registered, match their device and not change after registration', () => {
+  const dir = fixtureDir();
+  const manifest = loadManifest(dir);
+  assert.deepEqual(checkImages(plan(), dir, manifest).errors, []);
+  assert.ok(checkImages(plan(), dir, []).errors.some((e) => e.message.includes('沒有登記')));
+  const wrongDevice = plan();
+  wrongDevice.works[0].figure!.images[0].device = 'pc';
+  assert.ok(checkImages(wrongDevice, dir, manifest).errors.some((e) => e.message.includes('登記的是 mobile')));
+  writeFileSync(join(dir, 'img', 'home.png'), 'changed');
+  assert.ok(checkImages(plan(), dir, manifest).errors.some((e) => e.message.includes('內容不同')));
+  assert.throws(() => addImage(dir, { file: '/abs.png', screen: 'x', device: 'pc', origin: 'figma', version: '1' }), /相對路徑/);
+  assert.throws(() => addImage(dir, { file: 'img/home.png', screen: 'x', device: 'pc', origin: 'web' as never, version: '1' }), /--origin/);
+});
+
+test('mixed figma versions and images reused across cards are warned, and versions are added to captions', () => {
+  const dir = fixtureDir();
+  writeFileSync(join(dir, 'img', 'pc.png'), 'pc');
+  writeFileSync(join(dir, 'img', 'm2.png'), 'm2');
+  addImage(dir, { file: 'img/pc.png', screen: '首頁', device: 'pc', origin: 'figma', version: '222' });
+  addImage(dir, { file: 'img/m2.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '999' });
+  const p = plan();
+  p.works[0].figure = { images: [{ src: 'img/home.png', alt: '首頁', device: 'mobile' }, { src: 'img/pc.png', alt: '首頁', device: 'pc' }], caption: '首頁設計稿。' };
+  p.works[1].figure = { images: [{ src: 'img/m2.png', alt: '首頁', device: 'mobile' }, { src: 'img/pc.png', alt: '首頁', device: 'pc' }], caption: '首頁設計稿。' };
+  const { warnings } = checkImages(p, dir, loadManifest(dir));
+  assert.ok(warnings.some((w) => w.message.includes('img/pc.png') && w.message.includes('T1、T2')));
+  assert.ok(warnings.some((w) => w.message.includes('行動版的 Figma 設計稿版本不一致') && w.message.includes('111') && w.message.includes('999')));
+  assert.match(renderMarkdown(p, { manifest: loadManifest(dir) }), /版本：行動版：Figma 111；PC：Figma 222/);
+});
+
+test('warnings do not block rendering', () => {
+  const dir = fixtureDir();
+  const p = plan();
+  p.works[1].figure = { images: [{ src: 'img/home.png', alt: '首頁', device: 'mobile' }], missing: [{ device: 'pc', reason: '沒有 PC 版' }], caption: '同一張圖。' };
+  const path = join(dir, 'DEMO-1-plan.json');
+  writeFileSync(path, JSON.stringify(p));
+  const result = renderPlan(path);
+  assert.equal(result.ok, true);
+  assert.ok(result.warnings.some((w) => w.message.includes('多張工作卡')));
+  assert.equal(result.files.length, 2);
+});
+
+test('flag parsing for image add', () => {
+  assert.deepEqual(parseFlags(['--file', 'a.png', '--device', 'pc']), { file: 'a.png', device: 'pc' });
+});
+
+test('waiting for part of another work keeps both in the same batch and allows working side by side', () => {
+  const nodes = [
+    { id: 'T1', name: '資料', stars: 3, dependsOn: [] },
+    { id: 'T2', name: '外框', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }] },
+    { id: 'T3', name: '推薦', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '外框參數', part: true }] },
+  ];
+  assert.deepEqual(Object.fromEntries(computeStages(nodes)), { T1: 1, T2: 2, T3: 2 });
+  assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 2 });
+  const svg = renderGraphSvg(nodes);
+  assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 part"/);
+  assert.match(svg, /外框參數（部分）/);
+
+  const p = plan();
+  p.works[1].dependsOn[0].part = true;
+  p.works[1].parallelWith = ['T1'];
+  p.works[1].parallelBasis = '規格寫「路由與首頁可以並行」。';
+  delete p.works[1].parallelNote;
+  assert.deepEqual(validatePlan(p, fixtureDir()), []);
+  assert.match(renderMarkdown(p), /\| T2 \| 首頁 \| ★★★ \| ① \| ① \| T1（部分） \|/);
+  assert.match(renderMarkdown(p), /- 要等：只等一部分，之後可同時做：T1 路由（導覽資料）/);
+});
+
+test('a work cannot both wait for all of another work and run beside it', () => {
+  const both = issuesOf((p) => {
+    p.works[1].parallelWith = ['T1'];
+    p.works[1].parallelBasis = '規格寫「路由與首頁可以並行」。';
+  });
+  assert.ok(both.some((i) => i.path === 'works[1].parallelWith' && i.message.includes('part: true')));
+  assert.ok(issuesOf((p) => Object.assign(p.works[1].dependsOn[0], { later: true, part: true })).some((i) => i.message.includes('只能選一個')));
+  assert.deepEqual(
+    issuesOf((p) => {
+      p.works[1].dependsOn[0].later = true;
+      p.works[1].parallelWith = ['T1'];
+      p.works[1].parallelBasis = '規格寫「路由與首頁可以並行」。';
+    }),
+    [],
+  );
+});
+
+test('a basis has to quote the source, and the quote has to be found there', () => {
+  assert.ok(issuesOf((p) => (p.works[1].dependsOn[0].basis = '計畫寫首頁要等路由。')).some((i) => i.message.includes('依據要引原文')));
+  assert.ok(issuesOf((p) => (p.works[0].parallelBasis = '規格寫「可以」。')).some((i) => i.path === 'works[0].parallelBasis'));
+  const dir = fixtureDir();
+  assert.deepEqual(checkQuotes(plan(), dir), []);
+  const joined = plan();
+  joined.works[1].dependsOn[0].basis = '規格寫「首頁要等…再接上首頁」。';
+  assert.deepEqual(checkQuotes(joined, dir), []);
+  const wrong = plan();
+  wrong.works[1].dependsOn[0].basis = '規格寫「首頁要等路由先完成」。';
+  assert.deepEqual(checkQuotes(wrong, dir).map((e) => e.path), ['works[1].dependsOn[0].basis']);
+  const reversed = plan();
+  reversed.works[1].dependsOn[0].basis = '規格寫「再接上首頁…首頁要等」。';
+  assert.equal(checkQuotes(reversed, dir).length, 1);
+  const noSource = plan();
+  delete noSource.coverage;
+  assert.match(checkQuotes(noSource, dir)[0].message, /coverage\.sources/);
+  const path = join(dir, 'wrong-plan.json');
+  writeFileSync(path, JSON.stringify(wrong));
+  assert.equal(checkPlan(path).ok, false);
+});
+
+test('a registered image is not silently re-registered with different facts', () => {
+  const dir = fixtureDir();
+  const first = loadManifest(dir)[0];
+  assert.deepEqual(addImage(dir, { file: 'img/home.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '111' }), first);
+  assert.throws(() => addImage(dir, { file: 'img/home.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '222' }), /已經登記過.*version：111 → 222.*--replace/);
+  writeFileSync(join(dir, 'img', 'home.png'), 'changed');
+  assert.throws(() => addImage(dir, { file: 'img/home.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '111' }), /檔案內容不同/);
+  const replaced = addImage(dir, { file: 'img/home.png', screen: '首頁', device: 'mobile', origin: 'figma', version: '222' }, '重新匯出新版');
+  assert.equal(replaced.version, '222');
+  assert.deepEqual(replaced.history?.map((h) => [h.version, h.reason]), [['111', '重新匯出新版']]);
+  assert.equal(loadManifest(dir)[0].history?.length, 1);
+  writeFileSync(join(dir, 'img', 'pc.png'), 'pc');
+  addImage(dir, { file: 'img/pc.png', screen: '首頁', device: 'pc', origin: 'figma', version: '1', source: 'https://figma.example/1' });
+  assert.equal(addImage(dir, { file: 'img/pc.png', screen: '首頁', device: 'pc', origin: 'figma', version: '1' }).source, 'https://figma.example/1');
+});
+
+test('unknown versions get their own warning instead of a version mismatch', () => {
+  const dir = fixtureDir();
+  writeFileSync(join(dir, 'img', 'pc.png'), 'pc');
+  writeFileSync(join(dir, 'img', 'pc2.png'), 'pc2');
+  addImage(dir, { file: 'img/pc.png', screen: '首頁', device: 'pc', origin: 'figma', version: '222' });
+  addImage(dir, { file: 'img/pc2.png', screen: '首頁', device: 'pc', origin: 'figma', version: 'unknown' });
+  const p = plan();
+  p.works[0].figure = { images: [{ src: 'img/home.png', alt: '首頁', device: 'mobile' }, { src: 'img/pc.png', alt: '首頁', device: 'pc' }], caption: '首頁設計稿。' };
+  p.works[1].figure = { images: [{ src: 'img/home.png', alt: '首頁', device: 'mobile' }, { src: 'img/pc2.png', alt: '首頁', device: 'pc' }], caption: '首頁設計稿。' };
+  const messages = checkImages(p, dir, loadManifest(dir)).warnings.map((w) => w.message);
+  assert.ok(messages.some((m) => m.startsWith('PC有 1 張圖版本未知（T2）')));
+  assert.ok(!messages.some((m) => m.includes('版本不一致')));
+});
+
+test('embedded images are compressed to webp when that makes them smaller', () => {
+  const dir = fixtureDir();
+  writeFileSync(join(dir, 'img', 'big.png'), 'x'.repeat(100));
+  const calls: string[] = [];
+  const image = embedImage(dir, (path) => {
+    calls.push(path);
+    return { data: Buffer.from('small'), type: 'image/webp' };
+  });
+  assert.equal(image('img/big.png'), `data:image/webp;base64,${Buffer.from('small').toString('base64')}`);
+  image('img/big.png');
+  assert.equal(calls.length, 1);
+  assert.equal(embedImage(dir, () => ({ data: Buffer.from('much larger than png'), type: 'image/webp' }))('img/home.png'), 'data:image/png;base64,cG5n');
+  assert.equal(embedImage(dir, () => ({ data: Buffer.from('j'), type: 'image/jpeg' }))('img/home.png'), `data:image/jpeg;base64,${Buffer.from('j').toString('base64')}`);
+  assert.equal(embedImage(dir, () => { throw new Error('bad image'); })('img/home.png'), 'data:image/png;base64,cG5n');
+  assert.equal(embedImage(dir)('img/home.png'), 'data:image/png;base64,cG5n');
 });

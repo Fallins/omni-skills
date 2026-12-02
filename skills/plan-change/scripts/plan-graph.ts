@@ -10,6 +10,10 @@ export interface Dependency {
   note: string;
   /** true：開工不用等，串接或驗收時才需要 */
   later?: boolean;
+  /** true：只等對方先交付一部分（note 寫是哪一部分），之後可以和對方同時做。不能和 later 同時用 */
+  part?: boolean;
+  /** 依據：要含「原文」引文，腳本會到原始資料核對 */
+  basis?: string;
 }
 
 export interface GraphNode {
@@ -41,7 +45,13 @@ export function findCycles(nodes: GraphNode[]): string[][] {
   return cycles;
 }
 
-/** 批次：不用等任何工作的是第 1 批；其餘是「開工前要等的工作」最晚那批再加 1。串接時才要的依賴不影響批次。 */
+/** 開工前要等整項的依賴（不含串接時才要、只等一部分的）。 */
+export const isHard = (d: Dependency) => !d.later && !d.part;
+
+/**
+ * 批次：不用等任何工作的是第 1 批；其餘是「開工前要等的工作」最晚那批再加 1。
+ * 只等一部分的：不早於對方的批次（對方交出那部分後就能同時做）。串接時才要的依賴不影響批次。
+ */
 export function computeStages(nodes: GraphNode[]): Map<string, number> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const stage = new Map<string, number>();
@@ -50,13 +60,36 @@ export function computeStages(nodes: GraphNode[]): Map<string, number> {
     if (cached) return cached;
     if (seen.has(id)) return 1;
     seen.add(id);
-    const hard = (byId.get(id)?.dependsOn ?? []).filter((d) => !d.later && byId.has(d.id));
-    const value = hard.length ? Math.max(...hard.map((d) => resolve(d.id, seen))) + 1 : 1;
+    const deps = (byId.get(id)?.dependsOn ?? []).filter((d) => !d.later && byId.has(d.id));
+    const value = Math.max(1, ...deps.map((d) => resolve(d.id, seen) + (d.part ? 0 : 1)));
     stage.set(id, value);
     return value;
   };
   for (const n of nodes) resolve(n.id, new Set());
   return stage;
+}
+
+/**
+ * 最早可完成的批次：所有依賴（含串接時才要的）都完成後才算完成。
+ * 每項工作假設在一批內做完，所以要等的工作在第 n 批完成，這項最早第 n+1 批完成；且不早於開工批次。
+ * 只等一部分的依賴，對方交出那部分就夠，不影響完成批次。
+ */
+export function computeFinishStages(nodes: GraphNode[]): Map<string, number> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const start = computeStages(nodes);
+  const finish = new Map<string, number>();
+  const resolve = (id: string, seen: Set<string>): number => {
+    const cached = finish.get(id);
+    if (cached) return cached;
+    if (seen.has(id)) return start.get(id) ?? 1;
+    seen.add(id);
+    const deps = (byId.get(id)?.dependsOn ?? []).filter((d) => !d.part && byId.has(d.id));
+    const value = Math.max(start.get(id) ?? 1, ...deps.map((d) => resolve(d.id, seen) + 1));
+    finish.set(id, value);
+    return value;
+  };
+  for (const n of nodes) resolve(n.id, new Set());
+  return finish;
 }
 
 const BOX_W = 196;
@@ -81,7 +114,7 @@ function orderColumns(nodes: GraphNode[], stages: Map<string, number>): string[]
     if (c > 0) {
       const byId = new Map(nodes.map((n) => [n.id, n]));
       const weight = (id: string) => {
-        const parents = (byId.get(id)?.dependsOn ?? []).filter((d) => !d.later && position.has(d.id));
+        const parents = (byId.get(id)?.dependsOn ?? []).filter((d) => isHard(d) && position.has(d.id));
         return parents.length ? parents.reduce((sum, d) => sum + (position.get(d.id) ?? 0), 0) / parents.length : Number.MAX_SAFE_INTEGER;
       };
       const original = new Map(col.map((id, i) => [id, i]));
@@ -100,6 +133,9 @@ function nameLines(name: string): string[] {
   const cut = paren > 0 && paren <= NAME_CHARS ? paren : NAME_CHARS;
   return [chars.slice(0, cut).join(''), chars.slice(cut).join('')];
 }
+
+/** 批次用圈號：①②③…（最多 ⑳）。 */
+export const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
 
 /** 要等這麼多項工作的節點不拉線，改在方塊上寫代號區間（例如整合驗收）。 */
 export const COLLECTOR_MIN = 5;
@@ -125,7 +161,7 @@ export function compressCodes(ids: string[]): string[] {
  */
 export function drawnHardEdges(nodes: GraphNode[]): { from: string; to: string }[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  const hard = (id: string) => (byId.get(id)?.dependsOn ?? []).filter((d) => !d.later && byId.has(d.id)).map((d) => d.id);
+  const hard = (id: string) => (byId.get(id)?.dependsOn ?? []).filter((d) => isHard(d) && byId.has(d.id)).map((d) => d.id);
   const ancestors = new Map<string, Set<string>>();
   const collect = (id: string, seen = new Set<string>()): Set<string> => {
     const cached = ancestors.get(id);
@@ -163,11 +199,12 @@ export function stageLabel(stage: number): string {
 }
 
 /**
- * 分批流程圖。由左到右是批次；預設只畫開工前要等的實線（省略推得出的線）。
+ * 分批流程圖。由左到右是批次；預設畫開工前要等的實線（省略推得出的線）與只等一部分的點線。
  * 滑過一項工作：只亮出它的線，並顯示它串接時才要的虛線。點節點開卡片。
  */
 export function renderGraphSvg(nodes: GraphNode[]): string {
   const stages = computeStages(nodes);
+  const finishes = computeFinishStages(nodes);
   const columns = orderColumns(nodes, stages);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const pos = new Map<string, { x: number; y: number }>();
@@ -189,7 +226,7 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
       const from = pos.get(d.id);
       const to = pos.get(n.id);
       if (!from || !to) continue;
-      if (!d.later && !drawn.has(`${d.id}>${n.id}`)) continue;
+      if (isHard(d) && !drawn.has(`${d.id}>${n.id}`)) continue;
       const y1 = from.y + BOX_H / 2;
       const y2 = to.y + BOX_H / 2;
       let path: string;
@@ -204,18 +241,20 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
         nearTarget = { x: x2 - 10, y: y2 - 7, anchor: 'end' };
         nearSource = { x: x1 + 8, y: y1 - 7, anchor: 'start' };
       } else {
-        // 同一批或往回的依賴（只會是串接時才要）：從右側繞出去再接回
+        // 同一批或往回的依賴（串接時才要、只等一部分）：從右側繞出去再接回
         const x = Math.max(from.x, to.x) + BOX_W;
         path = `M${from.x + BOX_W},${y1} C${x + 36},${y1} ${x + 36},${y2} ${to.x + BOX_W + 6},${y2}`;
         nearTarget = { x: to.x + BOX_W + 12, y: y2 - 7, anchor: 'start' };
         nearSource = { x: from.x + BOX_W + 12, y: y1 - 7, anchor: 'start' };
       }
       const key = `k-${d.id}-${n.id}`;
-      const cls = `from-${d.id} to-${n.id} ${key}${d.later ? ' later' : ''}`;
-      const title = `${byId.get(n.id)?.name ?? n.id} 要等 ${byId.get(d.id)?.name ?? d.id}：${d.note}${d.later ? '（串接時才要）' : ''}`;
+      const kind = d.later ? ' later' : d.part ? ' part' : '';
+      const cls = `from-${d.id} to-${n.id} ${key}${kind}`;
+      const suffix = d.later ? '（串接時才要）' : d.part ? '（只等這部分，之後可同時做）' : '';
+      const title = `${byId.get(n.id)?.name ?? n.id} 要等 ${byId.get(d.id)?.name ?? d.id}：${d.note}${suffix}${d.basis ? `\n依據：${d.basis}` : ''}`;
       // 看得見的線 + 加粗的透明感應區（滑過線也能亮起）；說明文字另外放最上層，滑過方塊或線時顯示
       edges.push(`<g class="eg ${cls}"><path class="e" d="${path}"/><path class="hit" d="${path}"><title>${esc(title)}</title></path></g>`);
-      const text = `${esc(d.note)}${d.later ? '（串接）' : ''}`;
+      const text = `${esc(d.note)}${d.later ? '（串接）' : d.part ? '（部分）' : ''}`;
       for (const [side, at] of [['lt', nearTarget], ['ls', nearSource]] as const) {
         labels.push(`<text class="lbl ${side} ${cls}" x="${Math.round(at.x)}" y="${Math.round(at.y)}" text-anchor="${at.anchor}">${text}</text>`);
       }
@@ -229,9 +268,11 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
       const lines = nameLines(n.name);
       const nameY = lines.length === 1 ? 26 : 20;
       const text = lines.map((l, i) => `<tspan x="${p.x + 12}" y="${p.y + nameY + i * 16}">${esc(l)}</tspan>`).join('');
-      const hardIds = n.dependsOn.filter((d) => !d.later && byId.has(d.id)).map((d) => d.id);
+      const hardIds = n.dependsOn.filter((d) => isHard(d) && byId.has(d.id)).map((d) => d.id);
       const waits = hardIds.length >= COLLECTOR_MIN ? ` · 要等 ${compressCodes(hardIds).join('、')}` : '';
-      return `<a href="#${n.id}" class="n n-${n.id} ${stageClass(stages.get(n.id) ?? 1)}"><rect x="${p.x}" y="${p.y}" width="${BOX_W}" height="${BOX_H}" rx="8"/><rect class="bar" x="${p.x}" y="${p.y + 8}" width="4" height="${BOX_H - 16}" rx="2"/><text class="name">${text}</text><text class="meta" x="${p.x + 12}" y="${p.y + BOX_H - 10}">${n.id} · ${'★'.repeat(n.stars)}${esc(waits)}</text></a>`;
+      const finish = finishes.get(n.id) ?? 1;
+      const done = finish > (stages.get(n.id) ?? 1) ? ` · 完成${circled(finish)}` : '';
+      return `<a href="#${n.id}" class="n n-${n.id} ${stageClass(stages.get(n.id) ?? 1)}"><rect x="${p.x}" y="${p.y}" width="${BOX_W}" height="${BOX_H}" rx="8"/><rect class="bar" x="${p.x}" y="${p.y + 8}" width="4" height="${BOX_H - 16}" rx="2"/><text class="name">${text}</text><text class="meta" x="${p.x + 12}" y="${p.y + BOX_H - 10}">${n.id} · ${'★'.repeat(n.stars)}${esc(waits)}${esc(done)}</text></a>`;
     })
     .join('');
 

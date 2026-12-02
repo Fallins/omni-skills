@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { ABS_PATH_RE, LIMITS, displayWidth, idsIn, length } from './lint-plan.ts';
 import type { Dependency } from './plan-graph.ts';
-import { findCycles } from './plan-graph.ts';
+import { findCycles, isHard } from './plan-graph.ts';
 
 /** 狀態標記：定案、建議、待確認。 */
 export const MARKS = ['done', 'suggest', 'open'] as const;
@@ -37,6 +37,18 @@ export interface Source {
 export const DEVICES = ['mobile', 'pc', 'tablet', 'fold'] as const;
 export type Device = (typeof DEVICES)[number];
 export const REQUIRED_DEVICES: Device[] = ['mobile', 'pc'];
+export const DEVICE_LABEL: Record<Device, string> = { mobile: '行動版', pc: 'PC', tablet: '600 平板', fold: '摺疊機內螢幕' };
+
+/**
+ * 問題的影響等級：
+ * - start：擋開工，受影響的工作不能開始
+ * - part：擋局部，可以先做其他部分，受影響的區塊、欄位或路徑要等
+ * - finish：擋驗收，可以先開工，正式聯測或驗收要等
+ * - later：不擋本版，只影響日後
+ */
+export const IMPACTS = ['start', 'part', 'finish', 'later'] as const;
+export type Impact = (typeof IMPACTS)[number];
+export const IMPACT_LABEL: Record<Impact, string> = { start: '擋開工', part: '擋局部', finish: '擋驗收', later: '不擋本版' };
 
 export interface Figure {
   images: { src: string; alt: string; device: Device; width?: number }[];
@@ -56,7 +68,8 @@ export interface Question {
   blocks: string[];
   /** 擋住的範圍不是特定工作時用（例如「所有畫面」） */
   blocksNote?: string;
-  blocking: boolean;
+  /** 影響等級，見 IMPACTS */
+  impact: Impact;
   impactNote?: string;
   background?: string;
   resolve: Item[];
@@ -74,6 +87,8 @@ export interface Work {
   startNote?: string;
   /** 可以同時做的工作代號（總表顯示成「名稱 (T3)」） */
   parallelWith: string[];
+  /** 依據：要含「原文」引文（腳本到 coverage.sources 核對）；parallelWith 不是空的就要填 */
+  parallelBasis?: string;
   parallelNote?: string;
   /** 卡住的問題代號 */
   blockedBy: string[];
@@ -128,6 +143,11 @@ export interface Plan {
   commands?: Section;
   requirements: Requirement[];
   apis: Api[];
+  /**
+   * 涵蓋檢查：sources 是計畫旁的原始資料（例如上一版計畫、規格摘錄）。
+   * 裡面可逐字核對的片段都要出現在計畫裡，沒放的在 omissions 寫理由。改版或轉換既有計畫時必填。
+   */
+  coverage?: { sources: string[]; omissions: { item: string; reason: string }[] };
 }
 
 /** 各欄位字數上限（字元，連結目標不算）。超過就改寫，不是調高上限。 */
@@ -152,6 +172,7 @@ export const FIELD_LIMITS = {
   canDoNow: LIMITS.bullet,
   heading: 40,
   depNote: 16,
+  basis: 100,
 } as const;
 
 export const COUNTS = { keyPoints: [1, 6], acceptance: [1, 10], children: [0, 8] } as const;
@@ -166,6 +187,11 @@ export interface PlanIssue {
   message: string;
 }
 
+/** 依據裡的引文：「」框起來、去掉空白後至少 4 個字的片段。 */
+export function quotesIn(text: string): string[] {
+  return [...text.matchAll(/「([^」]+)」/g)].map((m) => m[1]).filter((q) => [...q.replace(/\s/g, '')].length >= 4);
+}
+
 export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   const issues: PlanIssue[] = [];
   const fail = (path: string, message: string) => issues.push({ path, message });
@@ -178,6 +204,10 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     for (const id of idsIn(value)) fail(path, `正文不用代號「${id}」；寫名稱，關聯用代號欄位`);
     if (ABS_PATH_RE.test(value)) fail(path, '出現本機絕對路徑');
     for (const m of value.matchAll(/\]\(([^)]*)\)/g)) checkHref(`${path}（連結）`, m[1]);
+  };
+  /** 依據要引原文；引文對不對由 plan-coverage.ts 到原始資料核對。 */
+  const quoted = (path: string, value: unknown) => {
+    if (typeof value === 'string' && value.trim() && quotesIn(value).length === 0) fail(path, '依據要引原文：用「」框出原始資料裡的一句話（可用「…」接起同一段的前後片段）');
   };
   const checkHref = (path: string, href: string) => {
     if (/^https?:\/\//.test(href)) return;
@@ -302,7 +332,7 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     text(`${p}.impactNote`, q.impactNote, FIELD_LIMITS.note, true);
     text(`${p}.background`, q.background, FIELD_LIMITS.paragraph, true);
     text(`${p}.canDoNow`, q.canDoNow, FIELD_LIMITS.canDoNow);
-    if (typeof q.blocking !== 'boolean') fail(`${p}.blocking`, '要是 true 或 false');
+    if (!IMPACTS.includes(q.impact)) fail(`${p}.impact`, `只能是 ${IMPACTS.join('、')}（${IMPACTS.map((k) => IMPACT_LABEL[k]).join('、')}）`);
     if (!Array.isArray(q.blocks)) fail(`${p}.blocks`, '要是陣列');
     else if (q.blocks.length === 0 && !q.blocksNote) fail(`${p}.blocks`, '沒有擋住特定工作時，要寫 blocksNote');
     (q.blocks ?? []).forEach((id) => {
@@ -326,6 +356,15 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
       if (id === w.id) fail(`${p}.parallelWith`, '不能和自己同時做');
     });
     if (!w.parallelWith?.length && !w.parallelNote) fail(`${p}.parallelWith`, '沒有可同時做的工作時，要寫 parallelNote');
+    if (w.parallelWith?.length) {
+      text(`${p}.parallelBasis`, w.parallelBasis, FIELD_LIMITS.basis);
+      quoted(`${p}.parallelBasis`, w.parallelBasis);
+    }
+    for (const d of Array.isArray(w.dependsOn) ? w.dependsOn : []) {
+      if (isHard(d) && w.parallelWith?.includes(d.id)) {
+        fail(`${p}.parallelWith`, `${d.id} 是開工前要等整項的工作，不能又列為可同時做；如果只等對方一部分，把那條依賴標 part: true`);
+      }
+    }
     text(`${p}.parallelNote`, w.parallelNote, FIELD_LIMITS.short, true);
     text(`${p}.blockedNote`, w.blockedNote, FIELD_LIMITS.note, true);
     if (w.startNote && w.start && squash(w.startNote).includes(squash(w.start))) fail(`${p}.startNote`, '補充說明重複了短句；只寫短句沒涵蓋的部分');
@@ -365,7 +404,11 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
       if (seen.has(d?.id)) fail(`${p}[${j}].id`, `重複：${d?.id}`);
       seen.add(d?.id);
       text(`${p}[${j}].note`, d?.note, FIELD_LIMITS.depNote);
+      text(`${p}[${j}].basis`, d?.basis, FIELD_LIMITS.basis);
+      quoted(`${p}[${j}].basis`, d?.basis);
       if (d?.later !== undefined && typeof d.later !== 'boolean') fail(`${p}[${j}].later`, '要是 true 或 false');
+      if (d?.part !== undefined && typeof d.part !== 'boolean') fail(`${p}[${j}].part`, '要是 true 或 false');
+      if (d?.later && d?.part) fail(`${p}[${j}]`, 'later 和 part 只能選一個：串接時才要用 later，只等對方一部分用 part');
     });
   });
   if (Array.isArray(plan?.works) && plan.works.every((w) => Array.isArray(w.dependsOn))) {
@@ -399,5 +442,18 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     text(`apis[${i}].name`, a.name, FIELD_LIMITS.workName);
     if (typeof a.path !== 'string' || !a.path.startsWith('/')) fail(`apis[${i}].path`, '要是 / 開頭的路徑');
   });
+  if (plan?.coverage !== undefined) {
+    const c = plan.coverage;
+    if (!Array.isArray(c.sources) || c.sources.length === 0) fail('coverage.sources', '至少列一份原始資料');
+    (c.sources ?? []).forEach((src, i) => {
+      if (typeof src !== 'string' || /^https?:/.test(src)) return fail(`coverage.sources[${i}]`, '要是計畫旁的相對路徑');
+      checkHref(`coverage.sources[${i}]`, src);
+    });
+    if (!Array.isArray(c.omissions)) fail('coverage.omissions', '要是陣列；沒有省略就填 []');
+    (c.omissions ?? []).forEach((o, i) => {
+      if (typeof o?.item !== 'string' || !o.item.trim()) fail(`coverage.omissions[${i}].item`, '要填原始資料裡的片段');
+      text(`coverage.omissions[${i}].reason`, o?.reason, FIELD_LIMITS.short);
+    });
+  }
   return issues;
 }

@@ -43,7 +43,7 @@ description: 為程式變更建立可執行、可驗證的計畫；同一技能�
 兩個版本的結構與寫作規則見 [plan-format](references/plan-format.md)。腳本只查呈現，不代替內容查核。
 
 - 簡化版：寫 Markdown，交付前執行 `node scripts/lint-plan.ts --mode simple <計畫檔>`，有 error 就修到通過。
-- 完整版：只寫 `<單號>-plan.json`（欄位見 `scripts/plan-schema.ts`）。執行 `node scripts/plan.ts validate <json>` 修到通過，再執行 `node scripts/plan.ts render <json> [--pdf]` 產出 Markdown、分頁 HTML 與 PDF。不要手改產出檔；要改就改 JSON 後重跑。
+- 完整版：只寫 `<單號>-plan.json`（欄位見 `scripts/plan-schema.ts`）。在計畫所在資料夾直接做。用到的設計稿先用 `node scripts/plan.ts image add <json> --file … --screen … --device … --origin … --version …` 登記，已登記的直接沿用，要改才加 `--replace <理由>`；`coverage.sources` 列原始資料，依據用「」引原文。執行 `node scripts/plan.ts validate <json>` 修到沒有 error，再執行 `node scripts/plan.ts render <json> [--pdf]` 產出 Markdown、分頁 HTML 與 PDF。warnings 逐條評估後在回報說明。不要手改產出檔；要改就改 JSON 後重跑。
 
 ## 計畫交付後的下一步
 
