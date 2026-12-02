@@ -36,6 +36,15 @@ description: 為程式變更建立可執行、可驗證的計畫；同一技能�
 - 只有摘要、卻缺少執行所需細節時，不得標 ready-to-dispatch。細節可放在同一份計畫後段，或引用已核實的來源。
 - 不為每個小切片另建大量文件，不把 light 強制升級成 large，也不降低必要驗證。
 
+## 呈現版本與排版
+
+呈現版本和規劃深度分開判斷。使用者沒指定時問一次：一張或多張小單建議簡化版，一個大需求建議完整版。light 任務卡一律用簡化版。
+
+兩個版本的結構與寫作規則見 [plan-format](references/plan-format.md)。腳本只查呈現，不代替內容查核。
+
+- 簡化版：寫 Markdown，交付前執行 `node scripts/lint-plan.ts --mode simple <計畫檔>`，有 error 就修到通過。
+- 完整版：只寫 `<單號>-plan.json`（欄位見 `scripts/plan-schema.ts`）。執行 `node scripts/plan.ts validate <json>` 修到通過，再執行 `node scripts/plan.ts render <json> [--pdf]` 產出 Markdown、分頁 HTML 與 PDF。不要手改產出檔；要改就改 JSON 後重跑。
+
 ## 計畫交付後的下一步
 
 交付時寫出目前狀態、可開始與受阻的項目，以及下一個具體動作。不要停在沒有下一步的結果。
