@@ -721,10 +721,15 @@ function planPager(): void {
   if (!show(fromUrl())) show('');
 }
 
-export function renderHtml(plan: Plan, opts: { print?: boolean; image?: ImageResolver; manifest?: ImageEntry[] } = {}): string {
+export function renderHtml(
+  plan: Plan,
+  opts: { print?: boolean; image?: ImageResolver; manifest?: ImageEntry[]; head?: string; tail?: string } = {},
+): string {
   const print = Boolean(opts.print);
   manifest = opts.manifest ?? [];
   resolveImage = opts.image ?? ((src) => src);
+  const headInsert = opts.head ?? '';
+  const tailInsert = opts.tail ?? '';
   const pages = buildPages(plan, print);
   const groups = [...new Set(pages.map((p) => p.group))];
   const nav = groups
@@ -749,11 +754,11 @@ export function renderHtml(plan: Plan, opts: { print?: boolean; image?: ImageRes
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
 <style>${CSS}
-${print ? PRINT_CSS : ''}</style></head>
+${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${nav}</aside>
 <main>
 ${pageHtml}
 </main>
-${print ? '' : `<script>(${planPager.toString()})();</script>`}</body></html>
+${print ? '' : `<script>(${planPager.toString()})();</script>`}${tailInsert}</body></html>
 `;
 }

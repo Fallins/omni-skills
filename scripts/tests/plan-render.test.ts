@@ -599,3 +599,29 @@ test('plan.ts 經由符號連結執行時照樣跑（例如裝在 ~/.claude/skil
   assert.equal(run.status, 2);
   assert.match(run.stderr, /用法/);
 });
+
+test('renderHtml head and tail options insert raw markup right before </head> and </body> without changing default output', () => {
+  const p = plan();
+  const baseNormal = renderHtml(p);
+  assert.equal(renderHtml(p, {}), baseNormal);
+  assert.equal(renderHtml(p, { head: undefined, tail: undefined }), baseNormal);
+
+  const headTag = '<link rel="stylesheet" href="assets/shell.css">';
+  const tailTag = '<script src="assets/shell.js" defer></script>';
+  const withHooks = renderHtml(p, { head: headTag, tail: tailTag });
+
+  assert.equal(withHooks.split(headTag).length - 1, 1);
+  assert.equal(withHooks.split(tailTag).length - 1, 1);
+  assert.ok(withHooks.includes(`${headTag}</head>`));
+  assert.ok(withHooks.includes(`${tailTag}</body>`));
+  assert.equal(withHooks.replace(headTag, '').replace(tailTag, ''), baseNormal);
+
+  const basePrint = renderHtml(p, { print: true });
+  assert.equal(renderHtml(p, { print: true, head: undefined, tail: undefined }), basePrint);
+  const printWithHooks = renderHtml(p, { print: true, head: headTag, tail: tailTag });
+  assert.equal(printWithHooks.split(headTag).length - 1, 1);
+  assert.equal(printWithHooks.split(tailTag).length - 1, 1);
+  assert.ok(printWithHooks.includes(`${headTag}</head>`));
+  assert.ok(printWithHooks.includes(`${tailTag}</body>`));
+  assert.equal(printWithHooks.replace(headTag, '').replace(tailTag, ''), basePrint);
+});
