@@ -13,6 +13,15 @@ import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL } from './plan-schema.ts';
 /** 產出檔的標記。plan.ts 只覆寫帶這個標記的檔案，不會蓋掉人寫的計畫。 */
 export const GENERATED_MARK = 'generated-by: plan-change/plan.ts';
 
+/** 完整規則與共通區段支援的區塊類型清單，供編輯器讀取，不寫死在呼叫端。 */
+export const BLOCK_KINDS: readonly { kind: Block['kind']; label: string }[] = [
+  { kind: 'heading', label: '標題' },
+  { kind: 'paragraph', label: '段落' },
+  { kind: 'list', label: '清單' },
+  { kind: 'table', label: '表格' },
+  { kind: 'diagram', label: '圖文字' },
+] as const;
+
 const MARK_EMOJI: Record<Mark, string> = { done: '✅', suggest: '💡', open: '❓' };
 const MARK_LABEL: Record<Mark, string> = { done: '定案', suggest: '建議', open: '待確認' };
 
@@ -305,26 +314,61 @@ export function inline(text: string): string {
 
 const markBadge = (m: Mark | undefined) => (m ? `<span class="mark ${m}">${MARK_LABEL[m]}</span>` : '');
 
-function htmlItems(list: Item[]): string {
-  return `<ul>${list.map((i) => `<li>${markBadge(i.mark)}${inline(i.text)}${i.children ? htmlItems(i.children) : ''}</li>`).join('')}</ul>`;
+/** 編輯標記開關；只在 renderHtml({ editable: true }) 且非列印版時開啟。 */
+let editableMode = false;
+
+function attrPath(path?: string, drawer = false): string {
+  if (!editableMode || !path) return '';
+  return ` data-path="${esc(path)}"${drawer ? ' data-edit="drawer"' : ''}`;
 }
 
-function htmlBlocks(blocks: Block[]): string {
+function attrListPath(path?: string): string {
+  if (!editableMode || !path) return '';
+  return ` data-list-path="${esc(path)}"`;
+}
+
+function wrapText(html: string, path?: string, drawer = false): string {
+  if (!editableMode || !path) return html;
+  return `<span${attrPath(path, drawer)}>${html}</span>`;
+}
+
+function htmlItems(list: Item[], basePath?: string): string {
+  return `<ul${attrListPath(basePath)}>${list
+    .map(
+      (i, idx) =>
+        `<li>${markBadge(i.mark)}${wrapText(inline(i.text), basePath ? `${basePath}[${idx}].text` : undefined)}${
+          i.children ? htmlItems(i.children, basePath ? `${basePath}[${idx}].children` : undefined) : ''
+        }</li>`,
+    )
+    .join('')}</ul>`;
+}
+
+function htmlBlocks(blocks: Block[], basePath?: string): string {
   return blocks
-    .map((b) => {
+    .map((b, idx) => {
+      const p = basePath ? `${basePath}[${idx}]` : undefined;
       switch (b.kind) {
         case 'heading':
-          return `<h4>${inline(b.text)}</h4>`;
+          return `<h4${attrPath(p ? `${p}.text` : undefined)}>${inline(b.text)}</h4>`;
         case 'paragraph':
-          return `<p>${inline(b.text)}</p>`;
+          return `<p${attrPath(p ? `${p}.text` : undefined)}>${inline(b.text)}</p>`;
         case 'list':
-          return htmlItems(b.items);
+          return htmlItems(b.items, p ? `${p}.items` : undefined);
         case 'table':
-          return `<table><thead><tr>${b.head.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead><tbody>${b.rows
-            .map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`)
+          return `<table${attrListPath(p ? `${p}.rows` : undefined)}><thead><tr>${b.head
+            .map((h, ci) => `<th${attrPath(p ? `${p}.head[${ci}]` : undefined)}>${inline(h)}</th>`)
+            .join('')}</tr></thead><tbody>${b.rows
+            .map(
+              (r, ri) =>
+                `<tr>${r
+                  .map((c, ci) => `<td${attrPath(p ? `${p}.rows[${ri}][${ci}]` : undefined)}>${inline(c)}</td>`)
+                  .join('')}</tr>`,
+            )
             .join('')}</tbody></table>`;
         case 'diagram':
-          return `<pre class="diagram">${esc(b.text)}</pre>`;
+          return `<pre class="diagram"${attrPath(p ? `${p}.text` : undefined)}>${esc(b.text)}</pre>`;
+        default:
+          return '';
       }
     })
     .join('\n');
@@ -348,14 +392,25 @@ function tip(content: string, print: boolean): string {
 }
 
 /** 圖庫：每張圖標裝置；點圖開燈箱，可左右切換同一組的圖。缺的裝置寫原因。 */
-function htmlFigure(f: Figure | undefined): string {
+function htmlFigure(f: Figure | undefined, basePath?: string): string {
   if (!f) return '';
   const shots = f.images
     .map((img, i) => `<button type="button" class="shot" data-i="${i}"><img src="${esc(resolveImage(img.src))}" alt="${esc(`${DEVICE_LABEL[img.device]}：${img.alt}`)}" style="max-width:${img.width ?? 320}px"><span class="dev">${DEVICE_LABEL[img.device]}</span></button>`)
     .join('');
-  const missing = (f.missing ?? []).map((m) => `<div class="shot missing"><span class="dev">${DEVICE_LABEL[m.device]}</span>沒有設計稿：${esc(m.reason)}</div>`).join('');
+  const missing = (f.missing ?? [])
+    .map(
+      (m, i) =>
+        `<div class="shot missing"><span class="dev">${DEVICE_LABEL[m.device]}</span>沒有設計稿：${wrapText(
+          esc(m.reason),
+          basePath ? `${basePath}.missing[${i}].reason` : undefined,
+        )}</div>`,
+    )
+    .join('');
   const version = figureVersionNote(f, manifest);
-  return `<figure class="gallery">${shots}${missing}<figcaption>${inline(f.caption)}${version ? `<br><span class="ver">版本：${esc(version)}</span>` : ''}</figcaption></figure>`;
+  return `<figure class="gallery">${shots}${missing}<figcaption>${wrapText(
+    inline(f.caption),
+    basePath ? `${basePath}.caption` : undefined,
+  )}${version ? `<br><span class="ver">版本：${esc(version)}</span>` : ''}</figcaption></figure>`;
 }
 
 const workLink = (plan: Plan, id: string) => `<a href="#${id}">${esc(workName(plan, id))}</a>`;
@@ -366,23 +421,37 @@ interface PageDef {
   nav: string;
   group: string;
   code?: string;
+  workIndex?: number;
   body: string;
 }
 
 function buildPages(plan: Plan, print: boolean): PageDef[] {
   const apx = appendixPages(plan);
   const pages: PageDef[] = [];
-  const header = `<header class="doc-head"><p class="ticket">${esc(plan.ticket)}</p><h1>${esc(plan.title)}</h1><dl>
-<dt>狀態</dt><dd>${inline(plan.status)}</dd>
-${plan.revision ? `<dt>本版變更</dt><dd>${esc(plan.revision.label)}：${inline(plan.revision.changes)}</dd>` : ''}
+  const header = `<header class="doc-head"><p class="ticket">${esc(plan.ticket)}</p><h1${attrPath('title')}>${esc(plan.title)}</h1><dl>
+<dt>狀態</dt><dd${attrPath('status')}>${inline(plan.status)}</dd>
+${
+  plan.revision
+    ? `<dt>本版變更</dt><dd>${wrapText(esc(plan.revision.label), 'revision.label')}：${wrapText(
+        inline(plan.revision.changes),
+        'revision.changes',
+      )}</dd>`
+    : ''
+}
 ${plan.guide ? `<dt>導讀</dt><dd><a href="${esc(plan.guide.href ?? '')}">${esc(plan.guide.label)}</a></dd>` : ''}
 </dl></header>`;
   pages.push({ id: 'home', nav: '怎麼讀這份', group: '開始', body: `${header}<h2>怎麼讀這份</h2><ul>${HOW_TO_READ.map((t) => `<li>${inline(t)}</li>`).join('')}<li>${MARK_LEGEND_HTML}</li></ul>` });
 
   const qRows = ordered(plan)
     .map((q) => {
-      const blocks = q.blocks.map((id) => workLink(plan, id)).join('、') || esc(q.blocksNote ?? '');
-      return `<tr><td><a href="#${q.id}"><span class="qid">${q.id}：</span>${inline(q.ask)}</a> ${impactTag(q.impact)}</td><td>${inline(q.who)}</td><td>${blocks}</td></tr>`;
+      const qi = plan.questions.indexOf(q);
+      const blocks =
+        q.blocks.map((id) => workLink(plan, id)).join('、') ||
+        (q.blocksNote ? wrapText(esc(q.blocksNote), `questions[${qi}].blocksNote`) : '');
+      return `<tr><td><a href="#${q.id}"><span class="qid">${q.id}：</span>${wrapText(
+        inline(q.ask),
+        `questions[${qi}].ask`,
+      )}</a> ${impactTag(q.impact)}</td><td${attrPath(`questions[${qi}].who`)}>${inline(q.who)}</td><td>${blocks}</td></tr>`;
     })
     .join('');
   pages.push({
@@ -392,11 +461,11 @@ ${plan.guide ? `<dt>導讀</dt><dd><a href="${esc(plan.guide.href ?? '')}">${esc
     body: `<h2>決策頁</h2>
 <p>${inline(questionIntro(plan))}${plan.crossTeamDraft ? ` 可直接轉貼的版本：<a href="${esc(plan.crossTeamDraft.href ?? '')}">${esc(plan.crossTeamDraft.label)}</a>` : ''}</p>
 ${qRows ? `<table class="questions"><thead><tr><th>問題${tip(`<ul>${IMPACT_TIPS.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`, print)}</th><th>問誰</th><th>卡住哪些工作</th></tr></thead><tbody>${qRows}</tbody></table>` : ''}
-<h3>範圍</h3><h4><span class="mark done">定案</span>這張單要做</h4>${htmlItems(plan.scope.doing)}
-${plan.scope.notDoing.length ? `<h4>不在這張單</h4>${htmlItems(plan.scope.notDoing)}` : ''}
-${plan.scope.rationale.length ? `<h4>取捨依據</h4>${htmlItems(plan.scope.rationale)}` : ''}${htmlSources(plan.scope.sources)}
-${plan.settled.items.length ? `<h3>已定案的重點</h3>${htmlItems(plan.settled.items)}${htmlSources(plan.settled.sources)}` : ''}
-<h3>會卡上線的路徑與外部等待</h3>${htmlItems(plan.criticalPath)}`,
+<h3>範圍</h3><h4><span class="mark done">定案</span>這張單要做</h4>${htmlItems(plan.scope.doing, 'scope.doing')}
+${plan.scope.notDoing.length ? `<h4>不在這張單</h4>${htmlItems(plan.scope.notDoing, 'scope.notDoing')}` : ''}
+${plan.scope.rationale.length ? `<h4>取捨依據</h4>${htmlItems(plan.scope.rationale, 'scope.rationale')}` : ''}${htmlSources(plan.scope.sources)}
+${plan.settled.items.length ? `<h3>已定案的重點</h3>${htmlItems(plan.settled.items, 'settled.items')}${htmlSources(plan.settled.sources)}` : ''}
+<h3>會卡上線的路徑與外部等待</h3>${htmlItems(plan.criticalPath, 'criticalPath')}`,
   });
 
   const stages = computeStages(plan.works);
@@ -422,55 +491,111 @@ ${plan.settled.items.length ? `<h3>已定案的重點</h3>${htmlItems(plan.settl
 <details class="stars-box"${print ? ' open' : ''}><summary>星級怎麼算</summary><table class="star-table"><thead><tr><th>星級</th><th>意思</th></tr></thead><tbody>${starRows}</tbody></table></details>`,
   });
 
-  for (const w of plan.works) {
-    const blocked = [w.blockedBy.map((id) => `${questionLink(plan, id)} ${impactTag(plan.questions.find((q) => q.id === id)?.impact ?? 'start')}`).join('、'), w.blockedNote ? inline(w.blockedNote) : ''].filter(Boolean).join('；') || '無';
+  for (let wi = 0; wi < plan.works.length; wi += 1) {
+    const w = plan.works[wi];
+    const wp = `works[${wi}]`;
+    const blocked =
+      [
+        w.blockedBy.map((id) => `${questionLink(plan, id)} ${impactTag(plan.questions.find((q) => q.id === id)?.impact ?? 'start')}`).join('、'),
+        w.blockedNote ? wrapText(inline(w.blockedNote), `${wp}.blockedNote`, true) : '',
+      ]
+        .filter(Boolean)
+        .join('；') || '無';
     const depTip = w.dependsOn.some((d) => d.basis)
       ? tip(`<ul>${w.dependsOn.filter((d) => d.basis).map((d) => `<li><b>${d.id} ${esc(workName(plan, d.id))}</b>：${inline(d.basis ?? '')}</li>`).join('')}</ul>`, print)
       : '';
     const parTip = w.parallelBasis ? tip(inline(w.parallelBasis), print) : '';
-    const main = `<p class="summary">${inline(w.summary)}</p>
+    const startHtml = editableMode
+      ? `${wrapText(inline(w.start), `${wp}.start`, true)}${w.startNote ? `。${wrapText(inline(w.startNote), `${wp}.startNote`, true)}` : ''}`
+      : inline([w.start, w.startNote].filter(Boolean).join('。'));
+    const main = `<p class="summary"${attrPath(`${wp}.summary`)}>${inline(w.summary)}</p>
 <h3>負責與開工</h3><dl class="facts">
-<dt>負責${tip(esc(OWNER_TIP), print)}</dt><dd>${inline(w.owner)}</dd>
-<dt>開工條件</dt><dd>${inline([w.start, w.startNote].filter(Boolean).join('。'))}</dd>
-<dt>要等${depTip}</dt><dd>${depNames(plan, w, (id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`)}</dd>
-<dt>可同時做${parTip}</dt><dd>${w.parallelWith.map((id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`).join('、')}${w.parallelWith.length && w.parallelNote ? '。' : ''}${w.parallelNote ? inline(w.parallelNote) : ''}</dd>
-<dt>卡住的問題</dt><dd>${blocked}</dd></dl>
-<h3>重點</h3>${htmlItems(w.keyPoints)}
-${w.details ? `<details${print ? ' open' : ''}><summary>${esc(w.details.title)}</summary>${htmlBlocks(w.details.blocks)}</details>` : ''}
-<h3>驗收</h3><ul class="checks">${w.acceptance.map((a) => `<li><input type="checkbox" disabled> ${inline(a)}</li>`).join('')}</ul>
-<h3>風險</h3><p>${inline(w.risk)}</p>${htmlSources(w.sources)}`;
+<dt>負責${tip(esc(OWNER_TIP), print)}</dt><dd${attrPath(`${wp}.owner`, true)}>${inline(w.owner)}</dd>
+<dt>開工條件</dt><dd>${startHtml}</dd>
+<dt>要等${depTip}</dt><dd${attrPath(`${wp}.dependsOn`, true)}>${depNames(plan, w, (id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`)}</dd>
+<dt>可同時做${parTip}</dt><dd${attrPath(`${wp}.parallelWith`, true)}>${w.parallelWith.map((id) => `<a href="#${id}">${id} ${esc(workName(plan, id))}</a>`).join('、')}${w.parallelWith.length && w.parallelNote ? '。' : ''}${w.parallelNote ? wrapText(inline(w.parallelNote), `${wp}.parallelNote`, true) : ''}</dd>
+<dt>卡住的問題</dt><dd${attrPath(`${wp}.blockedBy`, true)}>${blocked}</dd></dl>
+<h3>重點</h3>${htmlItems(w.keyPoints, `${wp}.keyPoints`)}
+${
+  w.details
+    ? `<details${print ? ' open' : ''}${attrListPath(`${wp}.details.blocks`)}><summary${attrPath(`${wp}.details.title`)}>${esc(w.details.title)}</summary>${htmlBlocks(w.details.blocks, `${wp}.details.blocks`)}</details>`
+    : ''
+}
+<h3>驗收</h3><ul class="checks"${attrListPath(`${wp}.acceptance`)}>${w.acceptance
+      .map((a, j) => `<li><input type="checkbox" disabled> ${wrapText(inline(a), `${wp}.acceptance[${j}]`)}</li>`)
+      .join('')}</ul>
+<h3>風險</h3><p${attrPath(`${wp}.risk`)}>${inline(w.risk)}</p>${htmlSources(w.sources)}`;
     pages.push({
       id: w.id,
       nav: `${w.id} ${w.name}`,
       group: '工作卡',
       code: w.id,
-      body: `<h2><span class="code">${w.id}</span>${esc(w.name)} <span class="stars">${stars(w.stars)}</span></h2>${w.figure ? `<div class="card"><div>${main}</div>${htmlFigure(w.figure)}</div>` : main}`,
+      workIndex: wi,
+      body: `<h2><span class="code">${w.id}</span>${wrapText(esc(w.name), `${wp}.name`)} <span class="stars"${attrPath(`${wp}.stars`, true)}>${stars(w.stars)}</span></h2>${
+        w.figure ? `<div class="card"><div>${main}</div>${htmlFigure(w.figure, `${wp}.figure`)}</div>` : main
+      }`,
     });
   }
 
   if (plan.shared.length) {
-    pages.push({ id: 'shared', nav: '共通規則與契約', group: '共通', body: `<h2>共通規則與契約</h2>${plan.shared.map((s) => `<h3>${esc(s.title)}</h3>${htmlSection(s)}`).join('')}` });
+    const sharedInner = plan.shared
+      .map((s, si) => `<h3${attrPath(`shared[${si}].title`)}>${esc(s.title)}</h3>${htmlSection(s, `shared[${si}]`)}`)
+      .join('');
+    pages.push({
+      id: 'shared',
+      nav: '共通規則與契約',
+      group: '共通',
+      body: `<h2>共通規則與契約</h2>${editableMode ? `<div data-list-path="shared">${sharedInner}</div>` : sharedInner}`,
+    });
   }
-  if (plan.deploy) pages.push({ id: 'deploy', nav: plan.deploy.title, group: '共通', body: `<h2>${esc(plan.deploy.title)}</h2>${htmlSection(plan.deploy)}` });
+  if (plan.deploy) {
+    pages.push({
+      id: 'deploy',
+      nav: plan.deploy.title,
+      group: '共通',
+      body: `<h2${attrPath('deploy.title')}>${esc(plan.deploy.title)}</h2>${htmlSection(plan.deploy, 'deploy')}`,
+    });
+  }
 
   for (const p of apx) {
     const title = `附錄 ${p.letter}　${p.title}`;
     let body = '';
-    if (p.key === 'baseline') body = `${htmlItems(plan.baseline.items)}${htmlSources(plan.baseline.sources)}`;
+    if (p.key === 'baseline') body = `${htmlItems(plan.baseline.items, 'baseline.items')}${htmlSources(plan.baseline.sources)}`;
     if (p.key === 'questions') {
       body = `<p>${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是<a href="${esc(plan.crossTeamDraft.href ?? '')}">${esc(plan.crossTeamDraft.label)}</a>對應的一列回覆。` : ''}</p>${ordered(plan)
         .map((q) => {
-          const impact = [q.blocks.map((id) => workLink(plan, id)).join('、') || esc(q.blocksNote ?? ''), q.impactNote ? inline(q.impactNote) : ''].filter(Boolean).join('。');
-          return `<div class="question" id="${q.id}"><h3><span class="code">${q.id}</span>${esc(q.title)} ${impactTag(q.impact)}</h3><p class="ask">${inline(q.ask)}</p><dl class="facts">
-<dt>問誰</dt><dd>${inline(q.who)}</dd><dt>影響</dt><dd>${impact}</dd>${q.background ? `<dt>背景</dt><dd>${inline(q.background)}</dd>` : ''}
-<dt>解除</dt><dd>${q.resolve.length === 1 && !q.resolve[0].children ? inline(q.resolve[0].text) : htmlItems(q.resolve)}</dd><dt>可先做</dt><dd>${inline(q.canDoNow)}</dd></dl></div>`;
+          const qi = plan.questions.indexOf(q);
+          const qp = `questions[${qi}]`;
+          const impact = [
+            q.blocks.map((id) => workLink(plan, id)).join('、') ||
+              (q.blocksNote ? wrapText(esc(q.blocksNote), `${qp}.blocksNote`) : ''),
+            q.impactNote ? wrapText(inline(q.impactNote), `${qp}.impactNote`) : '',
+          ]
+            .filter(Boolean)
+            .join('。');
+          const resolveHtml =
+            q.resolve.length === 1 && !q.resolve[0].children
+              ? `<dd${attrListPath(`${qp}.resolve`)}>${wrapText(inline(q.resolve[0].text), `${qp}.resolve[0].text`)}</dd>`
+              : `<dd>${htmlItems(q.resolve, `${qp}.resolve`)}</dd>`;
+          return `<div class="question" id="${q.id}"><h3><span class="code">${q.id}</span>${wrapText(esc(q.title), `${qp}.title`)} ${impactTag(q.impact)}</h3><p class="ask"${attrPath(`${qp}.ask`)}>${inline(q.ask)}</p><dl class="facts">
+<dt>問誰</dt><dd${attrPath(`${qp}.who`)}>${inline(q.who)}</dd><dt>影響</dt><dd>${impact}</dd>${
+            q.background ? `<dt>背景</dt><dd${attrPath(`${qp}.background`)}>${inline(q.background)}</dd>` : ''
+          }
+<dt>解除</dt>${resolveHtml}<dt>可先做</dt><dd${attrPath(`${qp}.canDoNow`)}>${inline(q.canDoNow)}</dd></dl></div>`;
         })
         .join('')}`;
     }
-    if (p.key === 'commands' && plan.commands) body = htmlSection(plan.commands);
+    if (p.key === 'commands' && plan.commands) body = htmlSection(plan.commands, 'commands');
     if (p.key === 'requirements') {
       body = `<table><thead><tr><th class="nowrap">代號</th><th>需求</th><th>預期結果</th><th>負責的工作</th></tr></thead><tbody>${plan.requirements
-        .map((r) => `<tr id="${r.id}"><td class="code-col">${r.id}</td><td>${esc(r.name)}</td><td>${inline(r.expected)}</td><td>${r.worksNote ? inline(r.worksNote) : r.works.map((id) => workLink(plan, id)).join('、')}</td></tr>`)
+        .map(
+          (r, ri) =>
+            `<tr id="${r.id}"><td class="code-col">${r.id}</td><td${attrPath(`requirements[${ri}].name`)}>${esc(r.name)}</td><td${attrPath(`requirements[${ri}].expected`)}>${inline(r.expected)}</td>${
+              r.worksNote
+                ? `<td${attrPath(`requirements[${ri}].worksNote`)}>${inline(r.worksNote)}</td>`
+                : `<td>${r.works.map((id) => workLink(plan, id)).join('、')}</td>`
+            }</tr>`,
+        )
         .join('')}</tbody></table>`;
     }
     if (p.key === 'codes') {
@@ -487,8 +612,11 @@ ${w.details ? `<details${print ? ' open' : ''}><summary>${esc(w.details.title)}<
   return pages;
 }
 
-function htmlSection(s: Section): string {
-  return `${htmlFigure(s.figure)}${htmlBlocks(s.blocks)}${htmlSources(s.sources)}`;
+function htmlSection(s: Section, basePath?: string): string {
+  const blocksHtml = htmlBlocks(s.blocks, basePath ? `${basePath}.blocks` : undefined);
+  return `${htmlFigure(s.figure, basePath ? `${basePath}.figure` : undefined)}${
+    editableMode && basePath ? `<div data-list-path="${esc(basePath)}.blocks">${blocksHtml}</div>` : blocksHtml
+  }${htmlSources(s.sources)}`;
 }
 
 const CSS = `
@@ -723,33 +851,43 @@ function planPager(): void {
 
 export function renderHtml(
   plan: Plan,
-  opts: { print?: boolean; image?: ImageResolver; manifest?: ImageEntry[]; head?: string; tail?: string } = {},
+  opts: {
+    print?: boolean;
+    image?: ImageResolver;
+    manifest?: ImageEntry[];
+    head?: string;
+    tail?: string;
+    editable?: boolean;
+  } = {},
 ): string {
   const print = Boolean(opts.print);
   manifest = opts.manifest ?? [];
   resolveImage = opts.image ?? ((src) => src);
+  editableMode = Boolean(opts.editable) && !print;
   const headInsert = opts.head ?? '';
   const tailInsert = opts.tail ?? '';
-  const pages = buildPages(plan, print);
-  const groups = [...new Set(pages.map((p) => p.group))];
-  const nav = groups
-    .map((g) => `<h5>${esc(g)}</h5>${pages
-      .filter((p) => p.group === g)
-      .map((p) => {
-        const w = plan.works.find((x) => x.id === p.code);
-        return `<a href="#${p.id}"${p.code ? ` title="代號 ${p.code}"` : ''}><span>${esc(p.nav)}</span>${w ? `<span class="s">${stars(w.stars)}</span>` : ''}</a>`;
+  try {
+    const pages = buildPages(plan, print);
+    const groups = [...new Set(pages.map((p) => p.group))];
+    const nav = groups
+      .map((g) => `<h5>${esc(g)}</h5>${pages
+        .filter((p) => p.group === g)
+        .map((p) => {
+          const w = plan.works.find((x) => x.id === p.code);
+          return `<a href="#${p.id}"${p.code ? ` title="代號 ${p.code}"` : ''}><span>${esc(p.nav)}</span>${w ? `<span class="s">${stars(w.stars)}</span>` : ''}</a>`;
+        })
+        .join('')}`)
+      .join('');
+    const pageHtml = pages
+      .map((p, i) => {
+        const prev = pages[i - 1];
+        const next = pages[i + 1];
+        const pager = `<nav class="pager"><span>${prev ? `<a href="#${prev.id}">← ${esc(prev.nav)}</a>` : ''}</span><span>${next ? `<a href="#${next.id}">${esc(next.nav)} →</a>` : ''}</span></nav>`;
+        const workAttr = editableMode && p.workIndex !== undefined ? ` data-work-index="${p.workIndex}"` : '';
+        return `<section class="page" id="${p.id}"${workAttr}>${p.body}${pager}</section>`;
       })
-      .join('')}`)
-    .join('');
-  const pageHtml = pages
-    .map((p, i) => {
-      const prev = pages[i - 1];
-      const next = pages[i + 1];
-      const pager = `<nav class="pager"><span>${prev ? `<a href="#${prev.id}">← ${esc(prev.nav)}</a>` : ''}</span><span>${next ? `<a href="#${next.id}">${esc(next.nav)} →</a>` : ''}</span></nav>`;
-      return `<section class="page" id="${p.id}">${p.body}${pager}</section>`;
-    })
-    .join('\n');
-  return `<!doctype html>
+      .join('\n');
+    return `<!doctype html>
 <!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
@@ -761,4 +899,7 @@ ${pageHtml}
 </main>
 ${print ? '' : `<script>(${planPager.toString()})();</script>`}${tailInsert}</body></html>
 `;
+  } finally {
+    editableMode = false;
+  }
 }

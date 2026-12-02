@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lintPlan } from '../../skills/plan-change/scripts/lint-plan.ts';
 import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
-import { compressCodes, inline, renderHtml, renderMarkdown } from '../../skills/plan-change/scripts/plan-render.ts';
+import { BLOCK_KINDS, compressCodes, inline, renderHtml, renderMarkdown } from '../../skills/plan-change/scripts/plan-render.ts';
 import type { Plan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { validatePlan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { addImage, checkImages, loadManifest } from '../../skills/plan-change/scripts/plan-images.ts';
@@ -624,4 +624,242 @@ test('renderHtml head and tail options insert raw markup right before </head> an
   assert.ok(printWithHooks.includes(`${headTag}</head>`));
   assert.ok(printWithHooks.includes(`${tailTag}</body>`));
   assert.equal(printWithHooks.replace(headTag, '').replace(tailTag, ''), basePrint);
+});
+
+function getByPath(root: unknown, path: string): unknown {
+  const tokens: (string | number)[] = [];
+  for (const m of path.matchAll(/([^.[\]]+)|\[(\d+)\]/g)) {
+    if (m[1] !== undefined) tokens.push(m[1]);
+    else tokens.push(Number(m[2]));
+  }
+  let cur: unknown = root;
+  for (const t of tokens) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string | number, unknown>)[t];
+  }
+  return cur;
+}
+
+function stripInlineMarkup(text: string): string {
+  return text.replace(/`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g, (_, code, linkText, _href, bold) => {
+    if (code !== undefined) return code;
+    if (linkText !== undefined) return linkText;
+    return bold;
+  });
+}
+
+function unescapeHtml(s: string): string {
+  return s.replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+}
+
+function extractDataPathElements(html: string): { path: string; drawer: boolean; text: string }[] {
+  const out: { path: string; drawer: boolean; text: string }[] = [];
+  const voidTags = new Set(['img', 'input', 'br', 'meta', 'link', 'hr']);
+  const tagRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>/g;
+  const stack: { tag: string; path?: string; drawer?: boolean; text: string }[] = [];
+  let lastIndex = 0;
+
+  for (const m of html.matchAll(tagRe)) {
+    const idx = m.index ?? 0;
+    if (idx > lastIndex && stack.length > 0) {
+      const chunk = unescapeHtml(html.slice(lastIndex, idx));
+      for (const frame of stack) {
+        if (frame.path) frame.text += chunk;
+      }
+    }
+    lastIndex = idx + m[0].length;
+    const closing = m[1] === '/';
+    const tag = m[2].toLowerCase();
+    const attrs = m[3];
+    const selfClosing = voidTags.has(tag) || attrs.trimEnd().endsWith('/');
+
+    if (!closing) {
+      const pathMatch = attrs.match(/\bdata-path="([^"]+)"/);
+      const drawer = /\bdata-edit="drawer"/.test(attrs);
+      const frame = { tag, path: pathMatch ? unescapeHtml(pathMatch[1]) : undefined, drawer, text: '' };
+      if (!selfClosing) {
+        stack.push(frame);
+      } else if (frame.path) {
+        out.push({ path: frame.path, drawer, text: '' });
+      }
+    } else {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag === tag) {
+          const popped = stack.splice(i, 1)[0];
+          if (popped.path) out.push({ path: popped.path, drawer: Boolean(popped.drawer), text: popped.text });
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+test('editable option emits accurate data-path and data-list-path only in paged HTML without affecting default output', () => {
+  const dir = fixtureDir();
+  const manifest = loadManifest(dir);
+  const p = plan();
+  p.revision = { label: 'v2', changes: '更新 `首頁` 與 **路由** [指南](guide.md)' };
+  p.works[0].startNote = '先備妥環境';
+  p.works[0].blockedNote = '外部等待';
+  p.works[0].keyPoints = [
+    {
+      text: '主項目含 `code`、**粗體** 與 [連結](https://example.com)',
+      mark: 'done',
+      children: [{ text: '子項目 & 符號 <測試>', mark: 'suggest' }],
+    },
+  ];
+  p.works[0].details = {
+    title: '完整規則',
+    blocks: [
+      { kind: 'heading', text: '小標題' },
+      { kind: 'paragraph', text: '一段含 **重點** 的說明' },
+      { kind: 'list', items: [{ text: '清單一' }, { text: '清單二', children: [{ text: '巢狀項' }] }] },
+      { kind: 'table', head: ['欄甲', '欄乙'], rows: [['值 `A`', '值 **B**']] },
+      { kind: 'diagram', text: '甲 -> 乙\n└─ 丙' },
+    ],
+  };
+  p.shared = [
+    {
+      title: '共用規則',
+      blocks: [
+        { kind: 'paragraph', text: '共用段落' },
+        { kind: 'table', head: ['鍵', '值'], rows: [['a', 'b']] },
+      ],
+    },
+  ];
+  p.deploy = { title: '部署與回退', blocks: [{ kind: 'paragraph', text: '部署說明' }] };
+  p.commands = { title: '驗證指令', blocks: [{ kind: 'paragraph', text: '執行測試' }] };
+  // Put Q2 before Q1 to ensure data-path uses real plan.questions array index, not sorted order
+  p.questions = [
+    {
+      id: 'Q2',
+      title: '第二題',
+      ask: '第二題怎麼處理？',
+      who: '架構師',
+      blocks: [],
+      blocksNote: '全部畫面',
+      impact: 'later',
+      impactNote: '不影響本版',
+      background: '第二題背景',
+      resolve: [{ text: '開會決定' }, { text: '補文件' }],
+      canDoNow: '先照舊版',
+    },
+    ...p.questions,
+  ];
+
+  // Default and print outputs must remain completely unchanged and free of edit markers
+  const baseHtml = renderHtml(p, { manifest });
+  assert.equal(renderHtml(p, { manifest, editable: false }), baseHtml);
+  assert.ok(!baseHtml.includes('data-path='));
+  assert.ok(!baseHtml.includes('data-list-path='));
+
+  const basePrint = renderHtml(p, { manifest, print: true });
+  assert.equal(renderHtml(p, { manifest, print: true, editable: true }), basePrint);
+  assert.ok(!basePrint.includes('data-path='));
+
+  const editableHtml = renderHtml(p, { manifest, editable: true });
+  const nodes = extractDataPathElements(editableHtml);
+  assert.ok(nodes.length > 30, `expected many data-path nodes, got ${nodes.length}`);
+
+  const seenPaths = new Set<string>();
+  for (const node of nodes) {
+    seenPaths.add(node.path);
+    const value = getByPath(p, node.path);
+    assert.notEqual(value, undefined, `data-path does not resolve in plan.json: ${node.path}`);
+    if (typeof value === 'string') {
+      const expected = node.path.endsWith('.text') && node.path.includes('blocks[4]')
+        ? value // diagram pre text is not inline-parsed
+        : stripInlineMarkup(value);
+      assert.equal(node.text, expected, `text mismatch for data-path="${node.path}"`);
+    } else if (typeof value === 'number') {
+      assert.equal(node.drawer, true, `numeric field must be drawer-only: ${node.path}`);
+      assert.equal(node.text, '★'.repeat(value), `stars text mismatch for ${node.path}`);
+    } else {
+      assert.ok(Array.isArray(value), `unexpected non-string value at ${node.path}`);
+      assert.equal(node.drawer, true, `relation array must be drawer-only: ${node.path}`);
+    }
+  }
+
+  // Spot check key paths across all sections including reordered questions
+  for (const requiredPath of [
+    'title',
+    'status',
+    'revision.label',
+    'revision.changes',
+    'scope.doing[0].text',
+    'settled.items[0].text',
+    'criticalPath[0].text',
+    'works[0].name',
+    'works[0].stars',
+    'works[0].summary',
+    'works[0].owner',
+    'works[0].start',
+    'works[0].startNote',
+    'works[0].dependsOn',
+    'works[0].parallelWith',
+    'works[0].blockedBy',
+    'works[0].keyPoints[0].text',
+    'works[0].keyPoints[0].children[0].text',
+    'works[0].details.title',
+    'works[0].details.blocks[0].text',
+    'works[0].details.blocks[1].text',
+    'works[0].details.blocks[2].items[0].text',
+    'works[0].details.blocks[2].items[1].children[0].text',
+    'works[0].details.blocks[3].head[0]',
+    'works[0].details.blocks[3].rows[0][1]',
+    'works[0].details.blocks[4].text',
+    'works[0].acceptance[0]',
+    'works[0].risk',
+    'shared[0].title',
+    'shared[0].blocks[0].text',
+    'shared[0].blocks[1].rows[0][0]',
+    'deploy.title',
+    'deploy.blocks[0].text',
+    'questions[0].ask',
+    'questions[0].background',
+    'questions[0].resolve[1].text',
+    'questions[1].ask',
+    'requirements[0].name',
+    'requirements[0].expected',
+  ]) {
+    assert.ok(seenPaths.has(requiredPath), `missing expected data-path: ${requiredPath}`);
+  }
+
+  // Generated/computed regions must NOT carry data-path
+  const toc = editableHtml.match(/<aside class="toc">[\s\S]*?<\/aside>/)?.[0] ?? '';
+  const overview = editableHtml.match(/<section class="page" id="overview">[\s\S]*?<\/section>/)?.[0] ?? '';
+  const codes = editableHtml.match(/<section class="page" id="appendix-codes">[\s\S]*?<\/section>/)?.[0] ?? '';
+  assert.ok(toc && !toc.includes('data-path='), 'toc must not have data-path');
+  assert.ok(overview && !overview.includes('data-path='), 'overview page must not have data-path');
+  assert.ok(codes && !codes.includes('data-path='), 'codes appendix must not have data-path');
+  for (const m of editableHtml.matchAll(/<nav class="pager">[\s\S]*?<\/nav>/g)) {
+    assert.ok(!m[0].includes('data-path='), 'pager must not have data-path');
+  }
+  for (const m of editableHtml.matchAll(/<span class="ver">[\s\S]*?<\/span>/g)) {
+    assert.ok(!m[0].includes('data-path='), 'figure version note must not have data-path');
+  }
+  for (const m of editableHtml.matchAll(/<span class="code">[\s\S]*?<\/span>/g)) {
+    assert.ok(!m[0].includes('data-path='), 'code badge must not have data-path');
+  }
+
+  // List/table/block containers carry data-list-path
+  for (const listPath of [
+    'scope.doing',
+    'works[0].keyPoints',
+    'works[0].keyPoints[0].children',
+    'works[0].details.blocks',
+    'works[0].details.blocks[3].rows',
+    'works[0].acceptance',
+    'shared',
+    'shared[0].blocks',
+  ]) {
+    assert.ok(editableHtml.includes(`data-list-path="${listPath}"`), `missing data-list-path="${listPath}"`);
+  }
+
+  // BLOCK_KINDS exposes all 5 block kinds for editors
+  assert.deepEqual(
+    BLOCK_KINDS.map((b) => b.kind),
+    ['heading', 'paragraph', 'list', 'table', 'diagram'],
+  );
 });

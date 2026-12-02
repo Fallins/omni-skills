@@ -168,6 +168,7 @@ BUG 卡的「現象」寫可重現的步驟與實際結果；驗收第一條是�
 - 圖片內嵌在 HTML 裡，單一檔案就能分享，不依賴旁邊的圖片檔。有 ImageMagick（`magick`）時，PNG、JPEG 先壓縮再內嵌：HTML 用 WebP，PDF 用 JPEG（Chrome 印 PDF 會把 WebP 改存成無損，反而變大）；沒有就照原檔內嵌並給警告。
 - PDF 依目錄順序輸出全部頁面，收合區塊展開。
 - 產出檔都帶產出標記；同名檔已存在、但不是腳本產生的，腳本拒絕覆寫。所以 JSON 檔名不要和既有的人寫計畫相同。
+- `renderHtml` 的 `editable` 選項只給外部編輯器使用：開啟時在分頁 HTML 的可編輯欄位輸出 `data-path`、在清單／表格／區塊容器輸出 `data-list-path`，列印版與 Markdown 不受影響。計畫產出不要開啟 `editable`。日後新增可編輯文字欄位時，須在同一次修改標上 `data-path`。
 
 ## 交付前檢查
 
