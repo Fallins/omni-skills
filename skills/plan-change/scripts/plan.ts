@@ -12,8 +12,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { lintPlan } from './lint-plan.ts';
+import { pathToFileURL } from 'node:url';
+import { isMain, lintPlan } from './lint-plan.ts';
 import { checkCoverage, checkQuotes } from './plan-coverage.ts';
 import type { Origin } from './plan-images.ts';
 import { addImage, checkImages, loadManifest } from './plan-images.ts';
@@ -197,4 +197,4 @@ function main(): void {
   process.exit(result.ok ? 0 : 1);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (isMain(import.meta.url)) main();

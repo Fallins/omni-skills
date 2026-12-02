@@ -6,7 +6,7 @@
  *
  * 規則與上限的說明見 ../references/plan-format.md。
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export type Mode = 'simple' | 'full';
@@ -297,4 +297,14 @@ function main(): void {
   process.exit(result.ok ? 0 : 1);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+/** 直接執行這支腳本時為 true；經由符號連結執行（例如裝在 ~/.claude/skills 下）也算。 */
+export function isMain(metaUrl: string): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain(import.meta.url)) main();

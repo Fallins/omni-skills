@@ -376,6 +376,22 @@ test('questions use four impact levels, shown as tags and counted in the intro',
   assert.match(html, /<li>擋局部：[^<]*實作規則還沒定[^<]*<\/li>/);
 });
 
+test('with no open questions the decisions page says so and the tracking appendix is left out', () => {
+  const p = plan();
+  p.questions = [];
+  for (const w of p.works) w.blockedBy = [];
+  assert.deepEqual(validatePlan(p, fixtureDir()), []);
+  const md = renderMarkdown(p);
+  assert.match(md, /## 1\. 決策頁\n\n目前沒有待確認問題。\n/);
+  assert.doesNotMatch(md, /共 0 題|\| 問題 \| 問誰 \||待確認追蹤/);
+  assert.match(md, /## 附錄 B　/);
+  const lint = lintPlan(md, 'full', { allowIds: true });
+  assert.deepEqual([...lint.errors, ...lint.warnings], []);
+  const html = renderHtml(p);
+  assert.match(html, /<p>目前沒有待確認問題。<\/p>/);
+  assert.doesNotMatch(html, /<table class="questions">|appendix-questions|待確認追蹤/);
+});
+
 test('dependencies and parallel work need a basis, shown next to them', () => {
   assert.ok(issuesOf((p) => delete p.works[1].dependsOn[0].basis).some((i) => i.path === 'works[1].dependsOn[0].basis'));
   assert.ok(issuesOf((p) => delete p.works[0].parallelBasis).some((i) => i.path === 'works[0].parallelBasis'));
@@ -570,4 +586,16 @@ test('embedded images are compressed to webp when that makes them smaller', () =
   assert.equal(embedImage(dir, () => ({ data: Buffer.from('j'), type: 'image/jpeg' }))('img/home.png'), `data:image/jpeg;base64,${Buffer.from('j').toString('base64')}`);
   assert.equal(embedImage(dir, () => { throw new Error('bad image'); })('img/home.png'), 'data:image/png;base64,cG5n');
   assert.equal(embedImage(dir)('img/home.png'), 'data:image/png;base64,cG5n');
+});
+
+test('plan.ts 經由符號連結執行時照樣跑（例如裝在 ~/.claude/skills 下）', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { symlinkSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'plan-link-'));
+  const target = fileURLToPath(new URL('../../skills/plan-change/scripts', import.meta.url));
+  symlinkSync(target, join(dir, 'scripts'));
+  const run = spawnSync(process.execPath, [join(dir, 'scripts', 'plan.ts')], { encoding: 'utf8' });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /用法/);
 });

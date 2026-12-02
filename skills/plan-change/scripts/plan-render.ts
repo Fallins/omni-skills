@@ -71,7 +71,8 @@ interface Pages {
 function appendixPages(plan: Plan): Pages['appendix'] {
   const list = [
     { key: 'baseline', title: '查核基準與來源' },
-    { key: 'questions', title: '待確認追蹤' },
+    // 沒有待確認問題就不放這個附錄，後面的附錄字母往前遞補
+    ...(plan.questions.length ? [{ key: 'questions', title: '待確認追蹤' }] : []),
     ...(plan.commands ? [{ key: 'commands', title: plan.commands.title }] : []),
     { key: 'requirements', title: '需求對照' },
     { key: 'codes', title: '代號對照' },
@@ -80,6 +81,7 @@ function appendixPages(plan: Plan): Pages['appendix'] {
 }
 
 function questionIntro(plan: Plan): string {
+  if (!plan.questions.length) return '目前沒有待確認問題。';
   const counts = IMPACTS.map((k) => [k, plan.questions.filter((q) => q.impact === k).length] as const).filter(([, n]) => n > 0);
   return `共 ${plan.questions.length} 題：${counts.map(([k, n]) => `${IMPACT_LABEL[k]} ${n} 題`).join('、')}。每題的背景與可先做的工作見附錄「待確認追蹤」。`;
 }
@@ -162,12 +164,14 @@ export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {
 
   push('## 1. 決策頁', '', questionIntro(plan), '');
   if (plan.crossTeamDraft) push(`可直接轉貼給各團隊的版本：[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})`, '');
-  push('| 問題 | 問誰 | 卡住哪些工作 |', '|---|---|---|');
-  for (const q of ordered(plan)) {
-    const blocks = q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '';
-    push(`| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(q.who)} | ${mdCell(blocks)} |`);
+  if (plan.questions.length) {
+    push('| 問題 | 問誰 | 卡住哪些工作 |', '|---|---|---|');
+    for (const q of ordered(plan)) {
+      const blocks = q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '';
+      push(`| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(q.who)} | ${mdCell(blocks)} |`);
+    }
+    push('');
   }
-  push('');
   push('### 範圍', '', '✅ **這張單要做**', '', ...mdItems(plan.scope.doing), '');
   if (plan.scope.notDoing.length) push('**不在這張單**', '', ...mdItems(plan.scope.notDoing), '');
   if (plan.scope.rationale.length) push('**取捨依據**', '', ...mdItems(plan.scope.rationale), '');
@@ -193,7 +197,7 @@ export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {
 
   push(`## 附錄 ${letter('baseline')}　查核基準與來源`, '', ...mdItems(plan.baseline.items), '', ...mdSources(plan.baseline.sources));
 
-  push(`## 附錄 ${letter('questions')}　待確認追蹤`, '', `${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})對應的一列回覆。` : ''}`, '');
+  if (plan.questions.length) push(`## 附錄 ${letter('questions')}　待確認追蹤`, '', `${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})對應的一列回覆。` : ''}`, '');
   for (const q of ordered(plan)) {
     push(`**${q.id} ${q.title}：${q.ask}**（${IMPACT_LABEL[q.impact]}）`, '');
     push(`- 影響：${mdQuestionImpact(plan, q)}`);
@@ -387,7 +391,7 @@ ${plan.guide ? `<dt>導讀</dt><dd><a href="${esc(plan.guide.href ?? '')}">${esc
     group: '開始',
     body: `<h2>決策頁</h2>
 <p>${inline(questionIntro(plan))}${plan.crossTeamDraft ? ` 可直接轉貼的版本：<a href="${esc(plan.crossTeamDraft.href ?? '')}">${esc(plan.crossTeamDraft.label)}</a>` : ''}</p>
-<table class="questions"><thead><tr><th>問題${tip(`<ul>${IMPACT_TIPS.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`, print)}</th><th>問誰</th><th>卡住哪些工作</th></tr></thead><tbody>${qRows}</tbody></table>
+${qRows ? `<table class="questions"><thead><tr><th>問題${tip(`<ul>${IMPACT_TIPS.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`, print)}</th><th>問誰</th><th>卡住哪些工作</th></tr></thead><tbody>${qRows}</tbody></table>` : ''}
 <h3>範圍</h3><h4><span class="mark done">定案</span>這張單要做</h4>${htmlItems(plan.scope.doing)}
 ${plan.scope.notDoing.length ? `<h4>不在這張單</h4>${htmlItems(plan.scope.notDoing)}` : ''}
 ${plan.scope.rationale.length ? `<h4>取捨依據</h4>${htmlItems(plan.scope.rationale)}` : ''}${htmlSources(plan.scope.sources)}
