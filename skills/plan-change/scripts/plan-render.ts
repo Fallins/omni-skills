@@ -8,7 +8,12 @@ export { compressCodes };
 import type { ImageEntry } from './plan-images.ts';
 import { figureVersionNote } from './plan-images.ts';
 import type { Block, Figure, Item, Mark, Plan, Question, Section, Source, Work } from './plan-schema.ts';
-import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL } from './plan-schema.ts';
+import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL, apiPath } from './plan-schema.ts';
+import type { ApiSnapshots } from './plan-po.ts';
+import type { SharedPart } from './plan-po-render.ts';
+import { PO_CSS, SHARED_PARTS, apiChip, apiDialog, poMarkdown, poPages, poPartMarkdown, poPlanPartMarkdown, poWorkHtml, poWorkMarkdown } from './plan-po-render.ts';
+export { SHARED_PARTS };
+export type { SharedPart };
 
 /** 產出檔的標記。plan.ts 只覆寫帶這個標記的檔案，不會蓋掉人寫的計畫。 */
 export const GENERATED_MARK = 'generated-by: plan-change/plan.ts';
@@ -89,10 +94,10 @@ function appendixPages(plan: Plan): Pages['appendix'] {
   return list.map((p, i) => ({ ...p, letter: String.fromCharCode(65 + i) }));
 }
 
-function questionIntro(plan: Plan): string {
+function questionIntro(plan: Plan, pointer = '每題的背景與可先做的工作見附錄「待確認追蹤」。'): string {
   if (!plan.questions.length) return '目前沒有待確認問題。';
   const counts = IMPACTS.map((k) => [k, plan.questions.filter((q) => q.impact === k).length] as const).filter(([, n]) => n > 0);
-  return `共 ${plan.questions.length} 題：${counts.map(([k, n]) => `${IMPACT_LABEL[k]} ${n} 題`).join('、')}。每題的背景與可先做的工作見附錄「待確認追蹤」。`;
+  return `共 ${plan.questions.length} 題：${counts.map(([k, n]) => `${IMPACT_LABEL[k]} ${n} 題`).join('、')}。${pointer}`;
 }
 
 
@@ -156,9 +161,10 @@ function mdQuestionImpact(plan: Plan, q: Question): string {
   return [names.join('、') || q.blocksNote, q.impactNote].filter(Boolean).join('。');
 }
 
-function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includeWorks?: boolean } = {}): string {
+function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includeWorks?: boolean; po?: 'all' | 'plan' | 'none'; lint?: boolean } = {}): string {
   manifest = opts.manifest ?? [];
   const includeWorks = opts.includeWorks ?? true;
+  const poMode = opts.po ?? 'all';
   const out: string[] = [];
   const push = (...lines: string[]) => out.push(...lines);
   const pages = appendixPages(plan);
@@ -174,14 +180,7 @@ function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; include
 
   push('## 1. 決策頁', '', questionIntro(plan), '');
   if (plan.crossTeamDraft) push(`可直接轉貼給各團隊的版本：[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})`, '');
-  if (plan.questions.length) {
-    push('| 問題 | 問誰 | 卡住哪些工作 |', '|---|---|---|');
-    for (const q of ordered(plan)) {
-      const blocks = q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '';
-      push(`| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(q.who)} | ${mdCell(blocks)} |`);
-    }
-    push('');
-  }
+  push(...mdQuestionTable(plan));
   push('### 範圍', '', '✅ **這張單要做**', '', ...mdItems(plan.scope.doing), '');
   if (plan.scope.notDoing.length) push('**不在這張單**', '', ...mdItems(plan.scope.notDoing), '');
   if (plan.scope.rationale.length) push('**取捨依據**', '', ...mdItems(plan.scope.rationale), '');
@@ -206,18 +205,13 @@ function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; include
     for (const s of plan.shared) push(`### ${s.title}`, '', ...mdSection(s));
   }
   if (plan.deploy) push(`## 5. ${plan.deploy.title}`, '', ...mdSection(plan.deploy));
+  if (poMode === 'all') push(...poMarkdown(plan, '6. 共用規格'));
+  if (poMode === 'plan') push(...poPlanPartMarkdown(plan));
 
   push(`## 附錄 ${letter('baseline')}　查核基準與來源`, '', ...mdItems(plan.baseline.items), '', ...mdSources(plan.baseline.sources));
 
   if (plan.questions.length) push(`## 附錄 ${letter('questions')}　待確認追蹤`, '', `${APPENDIX_B_INTRO}${plan.crossTeamDraft ? `解除條件就是[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})對應的一列回覆。` : ''}`, '');
-  for (const q of ordered(plan)) {
-    push(`**${q.id} ${q.title}：${q.ask}**（${IMPACT_LABEL[q.impact]}）`, '');
-    push(`- 影響：${mdQuestionImpact(plan, q)}`);
-    if (q.background) push(`- 背景：${q.background}`);
-    if (q.resolve.length === 1 && !q.resolve[0].children) push(`- 解除：${q.resolve[0].text}`);
-    else push('- 解除：', ...mdItems(q.resolve, '  '));
-    push(`- 可先做：${q.canDoNow}`, '');
-  }
+  push(...mdQuestionDetails(plan));
 
   if (plan.commands) push(`## 附錄 ${letter('commands')}　${plan.commands.title}`, '', ...mdSection(plan.commands));
 
@@ -232,13 +226,49 @@ function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; include
   for (const w of plan.works) push(`| ${w.id} | ${mdCell(w.name)} |`);
   for (const q of plan.questions) push(`| ${q.id} | ${mdCell(q.title)} |`);
   for (const r of plan.requirements) push(`| ${r.id} | ${mdCell(r.name)} |`);
-  for (const a of plan.apis) push(`| ${a.id} | ${mdCell(a.name)} \`${a.path}\` |`);
+  // 排版檢查用的版本不放 API 路徑：路徑是後端定的、撰寫者縮不短
+  for (const a of plan.apis) push(opts.lint ? `| ${a.id} | ${mdCell(a.name)} |` : `| ${a.id} | ${mdCell(a.name)} \`${apiPath(a)}\` |`);
   push('', `<!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->`);
   return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
-export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {}): string {
-  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: true });
+/** 決策頁的問題表 */
+function mdQuestionTable(plan: Plan): string[] {
+  if (!plan.questions.length) return [];
+  return [
+    '| 問題 | 問誰 | 卡住哪些工作 |',
+    '|---|---|---|',
+    ...ordered(plan).map((q) => {
+      const blocks = q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '';
+      return `| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(q.who)} | ${mdCell(blocks)} |`;
+    }),
+    '',
+  ];
+}
+
+/** 待確認追蹤：每題的影響、背景、解除、可先做 */
+function mdQuestionDetails(plan: Plan): string[] {
+  const out: string[] = [];
+  for (const q of ordered(plan)) {
+    out.push(`**${q.id} ${q.title}：${q.ask}**（${IMPACT_LABEL[q.impact]}）`, '');
+    out.push(`- 影響：${mdQuestionImpact(plan, q)}`);
+    if (q.background) out.push(`- 背景：${q.background}`);
+    if (q.resolve.length === 1 && !q.resolve[0].children) out.push(`- 解除：${q.resolve[0].text}`);
+    else out.push('- 解除：', ...mdItems(q.resolve, '  '));
+    out.push(`- 可先做：${q.canDoNow}`, '');
+  }
+  return out;
+}
+
+const tidy = (lines: string[]) => `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+
+/**
+ * includePo：false 時不含 PO 篇幅。
+ * forLint：給排版檢查用，不含 PO 篇幅（PO 欄位由 plan-po.ts 檢查），代號對照也不放 API 路徑。
+ */
+export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includePo?: boolean; forLint?: boolean } = {}): string {
+  const po = opts.includePo === false || opts.forLint ? 'none' : 'all';
+  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: true, po, lint: opts.forLint });
 }
 
 /** 渲染單張工作卡的 Markdown（與 renderMarkdown 內的單張卡格式一致）。 */
@@ -246,13 +276,21 @@ export function renderWorkMarkdown(plan: Plan, workId: string, opts: { manifest?
   const work = plan.works.find((w) => w.id === workId);
   if (!work) throw new Error(`Unknown work id: ${workId}`);
   manifest = opts.manifest ?? [];
-  return `${mdWork(plan, work).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+  return tidy([...mdWork(plan, work), ...poWorkMarkdown(plan, work)]);
 }
 
-/** 渲染計劃書共用篇幅的 Markdown；目前支援 part = 'plan'（renderMarkdown 去掉「3. 工作卡」）。 */
-export function renderSharedMarkdown(plan: Plan, part = 'plan', opts: { manifest?: ImageEntry[] } = {}): string {
-  if (part !== 'plan') throw new Error(`Unknown shared markdown part: ${part}`);
-  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: false });
+/**
+ * 渲染 Jira 共用子任務的 Markdown。
+ * - plan：協調層（renderMarkdown 去掉「3. 工作卡」）；有 PO 篇幅時只附前提、端口與各端注意事項。
+ * - questions：確認管理（決策頁問題表與待確認追蹤）。
+ * - acceptance、model、demo：PO 篇幅切出來的內部驗收重點、model／interface、Demo 議程；沒有 po 時報錯。
+ */
+export function renderSharedMarkdown(plan: Plan, part: string = 'plan', opts: { manifest?: ImageEntry[] } = {}): string {
+  if (!SHARED_PARTS.includes(part as SharedPart)) throw new Error(`Unknown shared markdown part: ${part}`);
+  if (part === 'plan') return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: false, po: 'plan' });
+  manifest = opts.manifest ?? [];
+  if (part === 'questions') return tidy(['## 確認管理', '', questionIntro(plan, '每題的背景與可先做的工作列在表格下方。'), '', ...mdQuestionTable(plan), ...mdQuestionDetails(plan)]);
+  return tidy(poPartMarkdown(plan, part as 'acceptance' | 'model' | 'demo'));
 }
 
 /** 總表的「要等」：開工前要等的列代號，只等一部分的標「部分」，串接時才要的放括號。 */
@@ -434,6 +472,9 @@ function htmlFigure(f: Figure | undefined, basePath?: string): string {
   )}${version ? `<br><span class="ver">版本：${esc(version)}</span>` : ''}</figcaption></figure>`;
 }
 
+/** 有 PO 篇幅或任何 API 有後端文件時，才加 API 彈窗與 PO 樣式；其他計畫的輸出不變。 */
+const apiPopup = (plan: Plan) => Boolean(plan.po) || plan.apis.some((a) => a.spec);
+
 const workLink = (plan: Plan, id: string) => `<a href="#${id}">${esc(workName(plan, id))}</a>`;
 const questionLink = (plan: Plan, id: string) => `<a href="#${id}">${esc(questionTitle(plan, id))}</a>`;
 
@@ -529,7 +570,7 @@ ${plan.settled.items.length ? `<h3>已定案的重點</h3>${htmlItems(plan.settl
     const startHtml = editableMode
       ? `${wrapText(inline(w.start), `${wp}.start`, true)}${w.startNote ? `。${wrapText(inline(w.startNote), `${wp}.startNote`, true)}` : ''}`
       : inline([w.start, w.startNote].filter(Boolean).join('。'));
-    const main = `<p class="summary"${attrPath(`${wp}.summary`)}>${inline(w.summary)}</p>
+    const main = `<p class="summary"${attrPath(`${wp}.summary`)}>${inline(w.summary)}</p>${poWorkHtml(plan, w)}
 <h3>負責與開工</h3><dl class="facts">
 <dt>負責${tip(esc(OWNER_TIP), print)}</dt><dd${attrPath(`${wp}.owner`, true)}>${inline(w.owner)}</dd>
 <dt>開工條件</dt><dd>${startHtml}</dd>
@@ -557,6 +598,8 @@ ${
       }`,
     });
   }
+
+  for (const p of poPages(plan, { inline, print })) pages.push({ ...p, group: '共用規格' });
 
   if (plan.shared.length) {
     const sharedInner = plan.shared
@@ -625,7 +668,7 @@ ${
         ...plan.works.map((w) => row(w.id, w.name, `#${w.id}`)),
         ...plan.questions.map((q) => row(q.id, q.title, `#${q.id}`)),
         ...plan.requirements.map((r) => row(r.id, r.name, `#${r.id}`)),
-        ...plan.apis.map((a) => row(a.id, `${a.name} ${a.path}`)),
+        ...plan.apis.map((a) => (apiPopup(plan) ? `<tr><td><code>${esc(a.id)}</code></td><td>${apiChip(a, a.id)} <code>${esc(apiPath(a))}</code></td></tr>` : row(a.id, `${a.name} ${apiPath(a)}`))),
       ].join('')}</tbody></table>`;
     }
     pages.push({ id: `appendix-${p.key}`, nav: title, group: '附錄', body: `<h2>${esc(title)}</h2>${body}` });
@@ -879,6 +922,8 @@ export function renderHtml(
     head?: string;
     tail?: string;
     editable?: boolean;
+    /** 後端文件快照（<單號小寫>-api-snapshots.json）；給了才在 API 彈窗顯示內容 */
+    snapshots?: ApiSnapshots;
   } = {},
 ): string {
   const print = Boolean(opts.print);
@@ -912,13 +957,13 @@ export function renderHtml(
 <!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
-<style>${CSS}
+<style>${CSS}${apiPopup(plan) ? PO_CSS : ''}
 ${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${nav}</aside>
 <main>
 ${pageHtml}
 </main>
-${print ? '' : `<script>(${planPager.toString()})();</script>`}${tailInsert}</body></html>
+${print ? '' : `<script>(${planPager.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
 `;
   } finally {
     editableMode = false;

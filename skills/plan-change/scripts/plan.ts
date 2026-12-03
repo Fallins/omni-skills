@@ -17,6 +17,7 @@ import { isMain, lintPlan } from './lint-plan.ts';
 import { checkCoverage, checkQuotes } from './plan-coverage.ts';
 import type { Origin } from './plan-images.ts';
 import { addImage, checkImages, loadManifest } from './plan-images.ts';
+import { checkApiSnapshots, checkPo, loadApiSnapshots } from './plan-po.ts';
 import { GENERATED_MARK, renderHtml, renderMarkdown } from './plan-render.ts';
 import type { Device, Plan, PlanIssue } from './plan-schema.ts';
 import { validatePlan } from './plan-schema.ts';
@@ -37,7 +38,10 @@ export function loadPlan(path: string): Plan {
   return JSON.parse(readFileSync(path, 'utf8')) as Plan;
 }
 
-/** 檢查 plan.json：欄位、圖片清單、涵蓋檢查，以及產出的 Markdown 排版。 */
+/**
+ * 檢查 plan.json：欄位、圖片清單、涵蓋檢查，以及產出的 Markdown 排版。
+ * 有 po（共用規格）時另跑 PO 檢查；排版檢查只看完整版本身，PO 欄位的長度與格式由 plan-po.ts 把關。
+ */
 export function checkPlan(path: string): CheckResult {
   const plan = loadPlan(path);
   const dir = dirname(resolve(path));
@@ -47,10 +51,12 @@ export function checkPlan(path: string): CheckResult {
   const images = checkImages(plan, dir, manifest);
   const markdown = renderMarkdown(plan, { manifest });
   const coverage = checkCoverage(plan, dir, markdown);
-  const lint = lintPlan(markdown, 'full', { allowIds: true });
+  const lint = lintPlan(renderMarkdown(plan, { manifest, forLint: true }), 'full', { allowIds: true });
+  const po = checkPo(plan, { manifest }).warnings;
+  const snapshots = checkApiSnapshots(plan.apis, loadApiSnapshots(dir, plan.ticket));
   const asIssue = (f: { line: number; rule: string; message: string }): PlanIssue => ({ path: `輸出的 Markdown 第 ${f.line} 行`, message: `${f.rule}：${f.message}` });
   const errors = [...images.errors, ...coverage.errors, ...checkQuotes(plan, dir), ...lint.errors.map(asIssue)];
-  const warnings = [...images.warnings, ...coverage.warnings, ...lint.warnings.map(asIssue)];
+  const warnings = [...images.warnings, ...coverage.warnings, ...lint.warnings.map(asIssue), ...po, ...snapshots];
   return { ok: errors.length === 0, errors, warnings, coverageTotal: coverage.total };
 }
 
@@ -125,7 +131,8 @@ export function renderPlan(
   const compress = opts.compress === null ? undefined : (opts.compress ?? findCompressor());
   const image = embedImage(dir, compress);
   const notes = opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
-  writeFileSync(files[1], renderHtml(plan, { image, manifest }));
+  const snapshots = loadApiSnapshots(dir, plan.ticket);
+  writeFileSync(files[1], renderHtml(plan, { image, manifest, snapshots }));
   if (opts.pdf) {
     const printPath = `${base}.print.html`;
     const printCompress = opts.printCompress === null ? undefined : (opts.printCompress ?? (compress ? findCompressor('print') : undefined));

@@ -2,11 +2,13 @@
  * 完整版計畫的結構（plan.json）與檢查。模型只填這份結構；字數、代號、關聯、路徑、圖片都由這裡把關。
  * 同一份 plan.json 換模型重跑，檢查結果一樣。規則說明見 ../references/plan-format.md。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { ABS_PATH_RE, LIMITS, displayWidth, idsIn, length } from './lint-plan.ts';
 import type { Dependency } from './plan-graph.ts';
 import { findCycles, isHard } from './plan-graph.ts';
+import type { PoSection, Port } from './plan-po.ts';
+import { checkPo } from './plan-po.ts';
 
 /** 狀態標記：定案、建議、待確認。 */
 export const MARKS = ['done', 'suggest', 'open'] as const;
@@ -101,6 +103,8 @@ export interface Work {
   acceptance: string[];
   risk: string;
   sources: Source[];
+  /** 有 PO 篇幅時必填：這張卡做在哪一端 */
+  ports?: Port[];
 }
 
 export interface Section {
@@ -118,10 +122,22 @@ export interface Requirement {
   worksNote?: string;
 }
 
+/** API 的呼叫方式：HTTP 方法，或 WS（WebSocket 推播的 topic）。 */
+export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'WS'] as const;
+export type ApiMethod = (typeof API_METHODS)[number];
+
+/** 顯示用的路徑：有 method 時加在前面，例如「GET /x」「WS /topic/x」；沒有就照原路徑。 */
+export const apiPath = (a: { method?: ApiMethod; path: string }) => (a.method ? `${a.method} ${a.path}` : a.path);
+
 export interface Api {
   id: string;
   name: string;
+  /** 選填；有共用規格（po）時必填，才分得出 HTTP 與 WS */
+  method?: ApiMethod;
+  /** 不含方法，/ 開頭 */
   path: string;
+  /** 後端文件網址（含錨點）；HTML 點 API 時開快照彈窗 */
+  spec?: string;
 }
 
 export interface Plan {
@@ -148,6 +164,8 @@ export interface Plan {
    * 裡面可逐字核對的片段都要出現在計畫裡，沒放的在 omissions 寫理由。改版或轉換既有計畫時必填。
    */
   coverage?: { sources: string[]; omissions: { item: string; reason: string }[] };
+  /** PO 篇幅（選填）：跨端共用規格，見 plan-po.ts */
+  po?: PoSection;
 }
 
 /** 各欄位字數上限（字元，連結目標不算）。超過就改寫，不是調高上限。 */
@@ -440,8 +458,15 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   });
   (plan?.apis ?? []).forEach((a, i) => {
     text(`apis[${i}].name`, a.name, FIELD_LIMITS.workName);
-    if (typeof a.path !== 'string' || !a.path.startsWith('/')) fail(`apis[${i}].path`, '要是 / 開頭的路徑');
+    if (typeof a.path !== 'string' || !a.path.startsWith('/')) fail(`apis[${i}].path`, '要是 / 開頭的路徑；方法另外填 method');
+    if (a.method !== undefined && !(API_METHODS as readonly string[]).includes(a.method)) fail(`apis[${i}].method`, `只能是 ${API_METHODS.join('、')}`);
+    if (a.spec !== undefined && (typeof a.spec !== 'string' || !/^https?:\/\/\S+$/.test(a.spec))) fail(`apis[${i}].spec`, '要是 http(s) 網址');
   });
+  if (plan?.po !== undefined) {
+    const manifestPath = join(planDir, 'images.json');
+    const manifest = existsSync(manifestPath) ? (JSON.parse(readFileSync(manifestPath, 'utf8')) as { screen: string }[]) : [];
+    issues.push(...checkPo(plan, { manifest }).errors);
+  }
   if (plan?.coverage !== undefined) {
     const c = plan.coverage;
     if (!Array.isArray(c.sources) || c.sources.length === 0) fail('coverage.sources', '至少列一份原始資料');
