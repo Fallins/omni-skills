@@ -98,7 +98,7 @@ PlannerExecutionCheck 只記錄目前主規劃 session 的選定配置與可觀�
 2. **證據與問題**：EvidenceLedger 對關鍵主張標 verified／assumed／unknown／contradicted，附來源及查核方法。文件和實作不一致時列 C-ID、差異、決策影響及處置。建立 Q-ID 與受影響任務；先查技術事實，僅把仍需產品決定或必要授權的問題交使用者。研究完成不等於所有未知消失；有關鍵阻塞時標 partial plan。
    - 高風險技術未知可提出有界 risk spike：寫明假說、範圍／隔離方式、時間或嘗試上限、停止條件、通過／失敗證據及結果如何改變方案；不得自行啟動未授權的產品修改或外部動作。
 3. **全案方案**：列需求與非目標、既有行為不變量、方案與不採方案理由、模組／repo 接口、相容和遷移、資料／安全／並發風險、回退方法及最終驗收地圖。每個需求都映射到任務和最終驗收，不能只規劃「下一片能做」。
-4. **整批拆解**：同 repo 多需求先為各項需求／BUG 建立 R-ID／BUG-ID，再查重疊程式、共同根因、重複修復與共用驗收；合併重複工作並指定共享契約 owner。跨 repo 列每庫 branch／revision／dirty 狀態、適用規則、producer／consumer、接口版本、部署順序、相容窗口、遷移與回退。用可驗收切片建立 DAG；每條依賴指明所需產物和 revision、owner、critical path、共享檔案，以及共享 DB／NAS／外部帳號等競態資源。不能按需求數直接開同等數量 writer。規劃深度與代理數量分開決定；單一高風險大型任務不必然需要多代理。
+4. **整批拆解**：同 repo 多需求先為各項需求／BUG 建立 R-ID／BUG-ID，再查重疊程式、共同根因、重複修復與共用驗收；合併重複工作並指定共享契約 owner。跨 repo 列每庫 branch／revision／dirty 狀態、適用規則、producer／consumer、接口版本、部署順序、相容窗口、遷移與回退。先找確實共用的底層、介面或資料契約，確立責任與交付，再按有效的模組、畫面、功能或資料流拆成可驗收切片；沒有共用前置就不硬抽。用可驗收切片建立 DAG；每條依賴指明所需產物和 revision、owner、critical path、共享檔案，以及共享 DB／NAS／外部帳號等競態資源。依 [Plan 範本的拆分與星級](../large-task-orchestrator/references/plan-template.md#子任務拆分與實作難度) 交付可讀任務卡和有開工條件的並行圖。不能按需求數直接開同等數量 writer。規劃深度與代理數量分開決定；單一高風險大型任務不必然需要多代理。
 5. **TaskContract**：每項可派工作至少記錄：
    - task_id、類型、需求 IDs、單一可驗收目標與 non-goals。
    - repo／branch／base revision／dirty 狀態、適用規則和來源證據。
@@ -112,13 +112,13 @@ PlannerExecutionCheck 只記錄目前主規劃 session 的選定配置與可觀�
    - 驗證命令與工作目錄、fixtures、斷言、證據格式、回歸範圍；未實測的命令標 proposed。
    - 完成與 review gate、有限重試、停止條件和失敗回復。
    - do-not-guess：不得自行發明的產品規則、預設值、相容策略或越界修改。
-   - 模型推薦與依據、替代、不可降級／升級條件、宿主情境 A／B／C／D，以及可核實的實際設定範圍。沒有委派時標 not applicable，不為小任務另建模型文件。
+   - 實作難度 1–5 星與可查核的理由；待確認事項和開工狀態另列。規劃不推薦型號／effort；已獲授權的實際派工才記錄適用的模型設定。
    - 回報狀態 done／partial／blocked、實際變更版本、驗證、偏離、阻塞與交接。
    核心設計不能留給較低能力的執行者猜，也不需要預寫大量實作程式碼。
 6. **UI 設計等待點**：有尚未定案的 UI／互動工作時，先交 DesignBrief，含需求 ID、完整 journey、操作問題、既有元件／tokens、狀態、邊界及審核條件，再交給 [design-interface](../design-interface/SKILL.md)。需涵蓋返回／前進／取消／重試、資料保留、錯誤恢復；版面需明示容器邊界、頁邊距、內距、群組／區段／欄距、字級／行高、控制尺寸與對齊，並規劃相關窄／中／寬尺寸、長內容和溢位。UXAcceptance（旅程與行為）和 LayoutAcceptance（指定尺寸及量測證據）分開記錄。原型須標出假資料與非功能控制，不算正式產品驗收。
    - design-interface 產出綁定版本的 DesignSpec，等待使用者明確審核。記錄確切版本與真實決定；不得從沉默或含糊回應推定批准。要求修改時先修訂並再次審核。
    - 只有使用者批准該版後，才返回本 Plan 建立／更新實作映射並更新 TaskContract、依賴與 DAG。大型工作需完整 DesignImplementationMap，逐項對應畫面／狀態、互動、原生元件／檔案、資料契約、UX／Layout acceptance、驗證方式與 owner；輕量工作可把同等必要欄位精簡內嵌於任務卡，不另建文件。任一規模都不可漏掉受影響的狀態或 acceptance；未批准設計、映射缺口或未決產品決定會阻擋受影響的實作。
-7. **委派角色模型推薦**：這裡記錄後續監管／整合 writer 與子任務的推薦，與前面的 PlannerExecutionCheck 分開，也不是第二套派工或驗收流程。主代理維持使用者在目前對話選定的模型與思考程度，負責理解需求、整體規劃、拆解、派工、跨任務決策、審查成果與最終整合判定。不自動改變主對話設定，也不宣稱已驗證無法觀察的模型。
+7. **執行端模型選擇（非規劃輸出）**：Plan 和任務卡只評實作難度，不查模型目錄、不提供型號或 effort 推薦、不依賴對照表。以下原有的適任及宿主規則只交由實際執行入口在已授權且準備委派時採用，與 PlannerExecutionCheck 分開。主代理維持使用者在目前對話選定的模型與思考程度，負責理解需求、整體規劃、拆解、派工、跨任務決策、審查成果與最終整合判定。不自動改變主對話設定，也不宣稱已驗證無法觀察的模型。
    - 監管／整合 writer 的推薦能力以任務所需的規劃／整合能力為基準，同級或略低一階；不把主規劃 UI 選定型號／effort 當作子任務的能力要求。子代理可做實作、測試或審查；主代理核對成果並做最終整合判定。必要時可由其他適任代理協助審查。審查品質與獨立性依實際範圍、證據與是否自審判斷，不能僅以模型階級推定。實作者自行審查標 self-review；使用者或適用規範要求獨立審查而無法滿足時，保留缺口，不假稱已滿足。
    - 每個子任務先按領域推理、上下文、工具／視覺需求、品質與返工風險篩選適任者，再比較 CP 值。比較時同時看完成品質、返工風險與可核實成本。當宿主支援子代理、可選模型或思考程度，且本次授權允許委派時，對需求明確、範圍可界定、驗收具體的實作切片，主動評估並優先考慮能力足夠且成本較低的模型，或適當的較低思考程度。這是有條件的預設，不是強制所有實作降階，也不是一律選最便宜，更不是為了省成本略過必要測試、審查或驗收。
    - 權限、資料安全、migration、並發、跨 repo 契約、重要架構或高度不確定的工作，依風險與實際能力選擇適任模型。高風險 migration、權限、並發或跨 repo 契約不得只因工作範圍小就降階；不得只因任務看起來小就降階。較低階模型不保證便宜，也不保證勝任。不寫死模型品牌、等級或價格排名。資訊不足就推薦能力需求，不寫死品牌或過時價格。列首選、effort、理由、可接受替代、不可降級條件與升級條件。
@@ -133,6 +133,6 @@ PlannerExecutionCheck 只記錄目前主規劃 session 的選定配置與可觀�
 8. **分開判定完成**：plan-complete 表示全案範圍、研究、架構、依賴、風險、驗收和未決問題均可追溯；ready-to-dispatch 另要求該任務的決策已定、契約可讀、依賴及環境就緒、唯一 owner 明確、驗收可執行。下游被上游阻塞時列解除條件，不標 ready。計畫完成不等於授權實作。
 ## 輸出與唯一流程
 
-按需要把產物合併在同一份文件，不為欄位數量建立多份表。大型輸出至少包含 ResearchCoverage、EvidenceLedger、Decision／ContradictionLedger、ArchitecturePlan、DAG、TaskContracts、ModelAssignmentPlan（含不阻擋研究的 PlannerExecutionCheck 配置紀錄與分開記錄的委派角色推薦）、AcceptanceMatrix、ResumePack；有未定 UI 時增加 DesignBrief，批准後記錄 DesignSpec revision／approval reference 與完整 DesignImplementationMap。輕量輸出只保留任務卡必要欄位，但 UI 任務卡仍須內嵌精簡完整映射，無須另建 DesignImplementationMap 文件。依 [Plan 範本](../large-task-orchestrator/references/plan-template.md) 與 [TaskContract](../large-task-orchestrator/references/task-contract.md) 記錄大型細節；兩者是目前過渡期的共用 canonical references，避免新舊流程維護兩套格式。
+按需要把產物合併在同一份文件，不為欄位數量建立多份表。大型輸出至少包含 ResearchCoverage、EvidenceLedger、Decision／ContradictionLedger、ArchitecturePlan、DAG、TaskContracts、PlannerExecutionCheck（不阻擋研究的配置紀錄）、AcceptanceMatrix、ResumePack；有未定 UI 時增加 DesignBrief，批准後記錄 DesignSpec revision／approval reference 與完整 DesignImplementationMap。輕量輸出只保留任務卡必要欄位，但 UI 任務卡仍須內嵌精簡完整映射，無須另建 DesignImplementationMap 文件。依 [Plan 範本](../large-task-orchestrator/references/plan-template.md) 與 [TaskContract](../large-task-orchestrator/references/task-contract.md) 記錄大型細節；兩者是目前過渡期的共用 canonical references，避免新舊流程維護兩套格式。
 
-大型 execute 暫由既有 large-task-orchestrator 作為唯一整合入口；若本計畫之後交給它，附上本計畫 revision 與證據範圍，讓它核對新鮮度後沿用同一份模型分工，不另開第二位 planner，也不把本節複製成第二套規則。只要求計畫時不啟動該協調流程，並依上面的交付銜接詢問是否進入實作。小任務也不因拆解有多個步驟，或因模型分工，就自動增加代理或升級成 large；直接由主代理完成更合適時就直接完成。完成後交付計畫狀態、ready／blocked 任務、未解決事項與下一個具體動作。
+大型 execute 暫由既有 large-task-orchestrator 作為唯一整合入口；若本計畫之後交給它，附上本計畫 revision 與證據範圍，讓它核對新鮮度後沿用同一份任務分工與依賴，不另開第二位 planner，也不把本節複製成第二套規則。只要求計畫時不啟動該協調流程，並依上面的交付銜接詢問是否進入實作。小任務也不因拆解有多個步驟，或因模型分工，就自動增加代理或升級成 large；直接由主代理完成更合適時就直接完成。完成後交付計畫狀態、ready／blocked 任務、未解決事項與下一個具體動作。

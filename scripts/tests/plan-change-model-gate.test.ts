@@ -57,7 +57,7 @@ test('child model selection retains suitability, cost and evidence rules indepen
   assert.match(planChange, /先按領域推理、上下文、工具／視覺需求、品質與返工風險篩選適任者，再比較 CP 值/);
   assert.match(planChange, /高風險 migration、權限、並發或跨 repo 契約不得只因工作範圍小就降階/);
   assert.match(planChange, /正式委派前查當時可用模型、思考程度、工具能力和價格資料/);
-  assert.match(taskContract, /本節只記錄子任務／委派角色的推薦/);
+  assert.match(taskContract, /規劃交付不填此節.*執行時子任務／委派角色的配置/);
   assert.match(taskContract, /不代表撰寫大型 Plan 的規劃者實際模型或 effort/);
   assert.match(taskContract, /以任務所需的規劃／整合能力為基準/);
   assert.match(taskContract, /不以主規劃 UI 選定型號／effort 代替能力需求/);
@@ -98,7 +98,7 @@ test('light planning stays exempt from the large configuration record', () => {
 });
 
 test('selectable hosts prefer a capable lower-cost model for bounded implementation', () => {
-  for (const document of [planChange, orchestrator, planTemplate, taskContract]) {
+  for (const document of [planChange, orchestrator, taskContract]) {
     assert.match(document, /需求明確、範圍可界定、驗收具體/);
     assert.match(document, /能力足夠且成本較低|能力足夠、成本較低/);
     assert.match(document, /有條件的預設/);
@@ -110,7 +110,7 @@ test('selectable hosts prefer a capable lower-cost model for bounded implementat
 });
 
 test('high-risk work is not downgraded because the slice looks small', () => {
-  for (const document of [planChange, orchestrator, planTemplate, taskContract]) {
+  for (const document of [planChange, orchestrator, taskContract]) {
     assert.match(document, /權限、資料安全、migration、並發、跨 repo 契約、重要架構或高度不確定/);
     assert.match(document, /不得只因任務看起來小就降階|不得只因看起來小就降階|不得只因範圍小就降階/);
     assert.match(document, /較低階模型不保證便宜/);
@@ -124,7 +124,6 @@ test('delegation without model selection does not claim a cost reduction', () =>
     assert.match(document, /不宣稱成本已降低/);
     assert.match(document, /可能繼承或使用的設定/);
   }
-  assert.match(planTemplate, /情境 B 不宣稱成本已降低/);
   assert.match(taskContract, /情境 B 不宣稱成本已降低/);
 });
 
@@ -153,7 +152,7 @@ test('required model or independent review is not claimed when the host cannot p
 });
 
 test('accepted tool settings are not observed execution, price, or a successful launch', () => {
-  for (const document of [planChange, orchestrator, planTemplate]) {
+  for (const document of [planChange, orchestrator]) {
     assert.match(document, /能建立任務但無法確認實際模型、價格或是否成功啟動/);
     assert.match(document, /不憑預設值或 tool-accepted 宣稱成功/);
     assert.match(document, /不重複啟動可能已成功的任務/);
@@ -175,4 +174,21 @@ test('model recommendations do not authorize extra work and light tasks are not 
   assert.match(planChange, /可升級模型、調整拆分，或交回主代理/);
   assert.match(orchestrator, /沒有新證據不重複相同失敗/);
   assert.match(orchestrator, /不把同一低價嘗試無限重跑/);
+});
+
+test('subcategory planning scores task difficulty without selecting models', () => {
+  for (const level of [1, 2, 3, 4, 5]) {
+    assert.ok(planTemplate.includes(`| ${'★'.repeat(level)} ${level} |`));
+  }
+  assert.match(planTemplate, /檔案數只作輔助/);
+  assert.match(planTemplate, /不因資訊不足自動加星/);
+  assert.match(planTemplate, /可同步實作／只可準備／必須等待/);
+  assert.match(planTemplate, /共用介面定稿、共享 writer／環境驗證等條件直接標在並行入口/);
+  assert.match(planTemplate, /分開畫出下游開工與最終整合驗收的前置/);
+  assert.match(taskContract, /1–5 星與具體理由/);
+  assert.match(planChange, /只評實作難度，不查模型目錄、不提供型號或 effort 推薦/);
+  assert.match(orchestrator, /規劃摘要只列星級與理由/);
+  for (const document of [planChange, orchestrator, taskContract, planTemplate]) {
+    assert.doesNotMatch(document, /model-task-star-reference|SubtaskModelAssignments|ModelAssignmentPlan/);
+  }
 });
