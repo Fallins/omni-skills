@@ -5,7 +5,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lintPlan } from '../../skills/plan-change/scripts/lint-plan.ts';
 import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
-import { BLOCK_KINDS, compressCodes, inline, renderHtml, renderMarkdown } from '../../skills/plan-change/scripts/plan-render.ts';
+import {
+  BLOCK_KINDS,
+  compressCodes,
+  inline,
+  renderHtml,
+  renderMarkdown,
+  renderSharedMarkdown,
+  renderWorkMarkdown,
+} from '../../skills/plan-change/scripts/plan-render.ts';
 import type { Plan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { validatePlan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { addImage, checkImages, loadManifest } from '../../skills/plan-change/scripts/plan-images.ts';
@@ -862,4 +870,28 @@ test('editable option emits accurate data-path and data-list-path only in paged 
     BLOCK_KINDS.map((b) => b.kind),
     ['heading', 'paragraph', 'list', 'table', 'diagram'],
   );
+});
+
+test('renderWorkMarkdown and renderSharedMarkdown split plan markdown without heading slicing', () => {
+  const dir = fixtureDir();
+  const manifest = loadManifest(dir);
+  const p = plan();
+  const full = renderMarkdown(p, { manifest });
+
+  const work1 = renderWorkMarkdown(p, 'T1', { manifest });
+  assert.ok(work1.startsWith('### T1 路由 ★★★★\n'), 'work markdown starts with work heading');
+  assert.ok(work1.includes('img/home.png'), 'work markdown includes work figure image');
+  assert.ok(full.includes(work1.trim()), 'work markdown matches mdWork output inside renderMarkdown');
+  assert.ok(!work1.includes('### T2 '), 'work markdown contains only the requested work');
+  assert.throws(() => renderWorkMarkdown(p, 'T999'), /Unknown work id/);
+
+  const shared = renderSharedMarkdown(p, 'plan', { manifest });
+  assert.ok(shared.includes(`# ${p.ticket}｜${p.title}`), 'shared markdown keeps header');
+  assert.ok(shared.includes('## 1. 決策頁'), 'shared markdown keeps decision page');
+  assert.ok(shared.includes('## 2. 工作總覽'), 'shared markdown keeps overview');
+  assert.ok(shared.includes('## 4. 共通規則與契約'), 'shared markdown keeps shared rules');
+  assert.ok(shared.includes('## 附錄 '), 'shared markdown keeps appendices');
+  assert.ok(!shared.includes('## 3. 工作卡'), 'shared markdown omits work cards section');
+  assert.ok(!shared.includes('### T1 路由 ★★★★'), 'shared markdown omits individual work cards');
+  assert.throws(() => renderSharedMarkdown(p, 'unknown-part'), /Unknown shared markdown part/);
 });

@@ -156,8 +156,9 @@ function mdQuestionImpact(plan: Plan, q: Question): string {
   return [names.join('、') || q.blocksNote, q.impactNote].filter(Boolean).join('。');
 }
 
-export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {}): string {
+function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includeWorks?: boolean } = {}): string {
   manifest = opts.manifest ?? [];
+  const includeWorks = opts.includeWorks ?? true;
   const out: string[] = [];
   const push = (...lines: string[]) => out.push(...lines);
   const pages = appendixPages(plan);
@@ -195,8 +196,10 @@ export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {
   push('', `- **批次：**${STAGE_TIP}`, `- **完成：**${FINISH_TIP}`, `- **要等：**${WAIT_TIP}`, `- **負責：**${OWNER_TIP}`, '- 分批流程圖只在 HTML 版。', '');
   push('<details>', '<summary>星級怎麼算</summary>', '', '| 星級 | 意思 |', '|---|---|', ...STAR_TABLE.map(([k, v]) => `| ${k} | ${v} |`), '', '</details>', '');
 
-  push('## 3. 工作卡', '');
-  for (const w of plan.works) push(...mdWork(plan, w));
+  if (includeWorks) {
+    push('## 3. 工作卡', '');
+    for (const w of plan.works) push(...mdWork(plan, w));
+  }
 
   if (plan.shared.length) {
     push('## 4. 共通規則與契約', '');
@@ -232,6 +235,24 @@ export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {
   for (const a of plan.apis) push(`| ${a.id} | ${mdCell(a.name)} \`${a.path}\` |`);
   push('', `<!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->`);
   return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[] } = {}): string {
+  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: true });
+}
+
+/** 渲染單張工作卡的 Markdown（與 renderMarkdown 內的單張卡格式一致）。 */
+export function renderWorkMarkdown(plan: Plan, workId: string, opts: { manifest?: ImageEntry[] } = {}): string {
+  const work = plan.works.find((w) => w.id === workId);
+  if (!work) throw new Error(`Unknown work id: ${workId}`);
+  manifest = opts.manifest ?? [];
+  return `${mdWork(plan, work).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+/** 渲染計劃書共用篇幅的 Markdown；目前支援 part = 'plan'（renderMarkdown 去掉「3. 工作卡」）。 */
+export function renderSharedMarkdown(plan: Plan, part = 'plan', opts: { manifest?: ImageEntry[] } = {}): string {
+  if (part !== 'plan') throw new Error(`Unknown shared markdown part: ${part}`);
+  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: false });
 }
 
 /** 總表的「要等」：開工前要等的列代號，只等一部分的標「部分」，串接時才要的放括號。 */
