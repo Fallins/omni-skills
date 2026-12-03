@@ -43,8 +43,14 @@ export function loadPlan(path: string): Plan {
  * 有 po（共用規格）時另跑 PO 檢查；排版檢查只看完整版本身，PO 欄位的長度與格式由 plan-po.ts 把關。
  */
 export function checkPlan(path: string): CheckResult {
-  const plan = loadPlan(path);
-  const dir = dirname(resolve(path));
+  return checkPlanData(loadPlan(path), dirname(resolve(path)));
+}
+
+/**
+ * 檢查已讀進記憶體的計畫，規則與 checkPlan 完全相同。
+ * dir 是計畫所在資料夾：圖片清單、涵蓋來源與 API 快照都從這裡讀。給編輯器這類不先寫檔的呼叫端用。
+ */
+export function checkPlanData(plan: Plan, dir: string): CheckResult {
   const fieldErrors = validatePlan(plan, dir);
   if (fieldErrors.length) return { ok: false, errors: fieldErrors, warnings: [], coverageTotal: 0 };
   const manifest = loadManifest(dir);

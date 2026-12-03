@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
+import { checkPlan, checkPlanData, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
 import { loadManifest } from '../../skills/plan-change/scripts/plan-images.ts';
 import { checkApiSnapshots, checkPo, cleanSnapshot, loadApiSnapshots, PO_WARNING_CODES, snapshotFileName, warningId } from '../../skills/plan-change/scripts/plan-po.ts';
 import { poDiagrams, renderHtml, renderMarkdown, renderSharedMarkdown, renderWorkMarkdown, SHARED_PARTS } from '../../skills/plan-change/scripts/plan-render.ts';
@@ -258,4 +258,16 @@ test('ER 圖與時序圖可以單獨輸出成 SVG；給了圖片位置 Markdown 
   assert.ok(renderWorkMarkdown(p, 'T1', { diagrams }).includes('##### 送出簽到\n\n![送出簽到時序圖](po-flow-F1.png)'));
   assert.ok(renderMarkdown(p, { diagrams }).includes('![送出簽到時序圖](po-flow-F1.png)'));
   assert.ok(!renderWorkMarkdown(p, 'T1').includes('!['), '沒給圖片位置時不殘留上一次的設定');
+});
+
+test('checkPlanData 檢查記憶體中的計畫，結果和讀檔檢查相同', () => {
+  const dir = poFixtureDir();
+  const p = poPlan();
+  const fromFile = checkPlan(writePlan(dir, p));
+  const fromData = checkPlanData(poPlan(), dir);
+  assert.deepEqual(fromData, fromFile);
+  assert.ok(fromData.warnings.some((w) => w.code), 'PO 警告與快照警告都要有');
+  const bad = poPlan();
+  bad.apis[0].method = undefined;
+  assert.equal(checkPlanData(bad, dir).ok, false, '欄位錯誤一樣擋下');
 });
