@@ -192,3 +192,13 @@ test('subcategory planning scores task difficulty without selecting models', () 
     assert.doesNotMatch(document, /model-task-star-reference|SubtaskModelAssignments|ModelAssignmentPlan/);
   }
 });
+
+test('cross-team requests retain the internal gate and produce a standalone answerable table', () => {
+  assert.match(planChange, /保留內部的阻擋與可繼續工作清單/);
+  assert.match(planChange, /可獨立轉貼、逐列回覆的表格/);
+  assert.match(planTemplate, /不要用確認稿取代內部阻擋範圍、解除條件或不受阻工作/);
+  assert.ok(planTemplate.includes('| 情境 | 目前掌握／差異 | 請對方確認 |'));
+  assert.match(planTemplate, /避免內部任務代號/);
+  assert.match(planTemplate, /不看內部計畫，收件人仍能理解每題並知道要回什麼/);
+  assert.match(planTemplate, /不讓圖比正文更肯定/);
+});
