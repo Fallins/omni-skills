@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
 import { loadManifest } from '../../skills/plan-change/scripts/plan-images.ts';
-import { checkApiSnapshots, checkPo, cleanSnapshot, loadApiSnapshots, snapshotFileName } from '../../skills/plan-change/scripts/plan-po.ts';
-import { renderHtml, renderMarkdown, renderSharedMarkdown, renderWorkMarkdown, SHARED_PARTS } from '../../skills/plan-change/scripts/plan-render.ts';
+import { checkApiSnapshots, checkPo, cleanSnapshot, loadApiSnapshots, PO_WARNING_CODES, snapshotFileName, warningId } from '../../skills/plan-change/scripts/plan-po.ts';
+import { poDiagrams, renderHtml, renderMarkdown, renderSharedMarkdown, renderWorkMarkdown, SHARED_PARTS } from '../../skills/plan-change/scripts/plan-render.ts';
 import type { Plan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { validatePlan } from '../../skills/plan-change/scripts/plan-schema.ts';
 import { poFixtureDir, poPlan } from './fixtures/po-plan.ts';
@@ -220,4 +220,42 @@ test('render 會讀快照檔放進 HTML；PO 的長段落不受完整版排版�
   assert.deepEqual(r.errors, []);
   assert.ok(!r.warnings.some((w) => w.path.startsWith('apis[')), '快照已擷取，不再提醒');
   assert.ok(readFileSync(join(dir, 'plan.html'), 'utf8').includes('清單欄位'));
+});
+
+test('警告有固定代碼與對象，順序改了 id 也不變', () => {
+  const p = poPlan();
+  const ids = checkPo(p).warnings.map(warningId);
+  assert.deepEqual(ids, ['backend-unmapped:M1.status', 'backend-unmapped:M1.reward', 'backend-unmapped:M2.amount']);
+  p.po!.entities.reverse();
+  assert.deepEqual(new Set(checkPo(p).warnings.map(warningId)), new Set(ids));
+  p.po!.copy[0].keyStatus = 'pending';
+  p.po!.flows[0].failures[0].mark = 'open';
+  p.po!.dataNeeds[1].onError = '還沒定義';
+  const more = checkPo(p).warnings.map(warningId);
+  for (const id of ['copy-key-pending:K1', 'failure-open:F1.2', 'data-error-undefined:D2']) assert.ok(more.includes(id), id);
+  for (const w of checkPo(p).warnings) assert.ok(w.code && w.code in PO_WARNING_CODES, w.message);
+  assert.deepEqual(checkApiSnapshots(p.apis, {}).map(warningId), ['snapshot-missing:#1']);
+  const dir = poFixtureDir();
+  const r = checkPlan(writePlan(dir, poPlan()));
+  assert.ok(r.warnings.filter((w) => w.path.startsWith('po.')).every((w) => w.code), 'checkPlan 保留代碼');
+});
+
+test('ER 圖與時序圖可以單獨輸出成 SVG；給了圖片位置 Markdown 才嵌圖', () => {
+  const p = poPlan();
+  const ds = poDiagrams(p);
+  assert.deepEqual(ds.map((d) => d.name), ['er', 'flow-F1']);
+  for (const d of ds) {
+    assert.ok(d.svg.startsWith(`<svg class="po-`) && d.svg.includes(`width="${d.width}" height="${d.height}"`), d.name);
+    assert.ok(d.svg.includes('<style>') && d.svg.includes('fill="#fff"') && d.svg.endsWith('</svg>'), d.name);
+    assert.ok(!d.svg.includes('min-width'), '單獨的 SVG 不帶網頁用的寬度設定');
+  }
+  assert.deepEqual(poDiagrams({ ...p, po: undefined }), []);
+  const plain = renderSharedMarkdown(p, 'model');
+  assert.ok(plain.includes('ER 圖只在 HTML 版') && !plain.includes('!['));
+  const diagrams = { er: 'po-er.png', 'flow-F1': 'po-flow-F1.png' };
+  const model = renderSharedMarkdown(p, 'model', { diagrams });
+  assert.ok(model.includes('![資料模型關聯圖](po-er.png)') && !model.includes('ER 圖只在 HTML 版'));
+  assert.ok(renderWorkMarkdown(p, 'T1', { diagrams }).includes('##### 送出簽到\n\n![送出簽到時序圖](po-flow-F1.png)'));
+  assert.ok(renderMarkdown(p, { diagrams }).includes('![送出簽到時序圖](po-flow-F1.png)'));
+  assert.ok(!renderWorkMarkdown(p, 'T1').includes('!['), '沒給圖片位置時不殘留上一次的設定');
 });

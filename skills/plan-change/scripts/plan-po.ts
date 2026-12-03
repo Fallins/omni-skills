@@ -247,7 +247,33 @@ export const allFields = (e: PoEntity): PoField[] => [...(e.fields ?? []), ...(e
 export interface PoIssue {
   path: string;
   message: string;
+  /** 只有警告有：固定代碼（見 PO_WARNING_CODES）與對象代號，合起來是這條警告的固定 id，不受陣列順序影響 */
+  code?: PoWarningCode;
+  subject?: string;
 }
+
+/**
+ * 警告代碼。ask：多半要變成待確認問題；fix：多半是計畫本身要補；snapshot：重新擷取快照。
+ * 對象（subject）是代號或代號加欄位，例如 D1、K2、M1.reward、F1.2（流程第 2 步）、i18n（情境類別）、po（整份）。
+ */
+export const PO_WARNING_CODES = {
+  'data-error-undefined': 'ask',
+  'failure-open': 'ask',
+  'copy-key-pending': 'ask',
+  'backend-unmapped': 'ask',
+  'screen-no-data': 'fix',
+  'push-not-ws': 'fix',
+  'copy-reuse-differs': 'fix',
+  'copy-change-same': 'fix',
+  'copy-placeholder-mismatch': 'fix',
+  'copy-empty': 'fix',
+  'scenario-missing': 'fix',
+  'stage-no-real': 'fix',
+  'snapshot-missing': 'snapshot',
+  'snapshot-stale': 'snapshot',
+} as const;
+export type PoWarningCode = keyof typeof PO_WARNING_CODES;
+export const warningId = (w: { code?: string; subject?: string }) => (w.code ? `${w.code}:${w.subject ?? 'po'}` : undefined);
 
 export interface PoCheckPlan {
   ticket?: string;
@@ -330,7 +356,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
   const po = plan.po;
   if (!po) return { errors, warnings };
   const err = (path: string, message: string) => errors.push({ path, message });
-  const warn = (path: string, message: string) => warnings.push({ path, message });
+  const warn = (path: string, message: string, code: PoWarningCode, subject: string) => warnings.push({ path, message, code, subject });
 
   const arr = <T>(path: string, value: T[] | undefined, required = true): T[] => {
     if (value === undefined && !required) return [];
@@ -492,9 +518,9 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     const timing = arr(`${at}.timing`, d?.timing);
     if (!timing.length) err(`${at}.timing`, '至少一種取得時機');
     timing.forEach((t) => oneOf(`${at}.timing`, t, FETCH_TIMING));
-    if (/沒有定義|未定義/.test(d?.onError ?? '')) warn(`${at}.onError`, `「${d.name}」取不到時畫面怎麼辦還沒定；列成待確認問題`);
+    if (/(沒有|還沒|尚未|未)定義/.test(d?.onError ?? '')) warn(`${at}.onError`, `「${d.name}」取不到時畫面怎麼辦還沒定；列成待確認問題`, 'data-error-undefined', d.id);
   });
-  for (const sc of screensList) if (!dataNeeds.some((d) => d?.screens?.includes(sc?.id))) warn('po.dataNeeds', `畫面「${sc?.name}」沒有任何資料需求`);
+  for (const sc of screensList) if (!dataNeeds.some((d) => d?.screens?.includes(sc?.id))) warn('po.dataNeeds', `畫面「${sc?.name}」沒有任何資料需求`, 'screen-no-data', String(sc?.id));
 
   rules.forEach((r, i) => {
     const at = `po.rules[${i}]`;
@@ -532,7 +558,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       arr(`${at}.steps[${j}].apis`, st?.apis, false).forEach((a) => {
         const api = apis.get(a);
         if (!api) return err(`${at}.steps[${j}].apis`, `API ${a} 不存在`);
-        if (st?.from === 'push' && api.method && api.method !== 'WS') warn(`${at}.steps[${j}].apis`, `推播的步驟用了 ${api.name}，但它的 method 是 ${api.method}，不是 WS`);
+        if (st?.from === 'push' && api.method && api.method !== 'WS') warn(`${at}.steps[${j}].apis`, `推播的步驟用了 ${api.name}，但它的 method 是 ${api.method}，不是 WS`, 'push-not-ws', `${f.id}.${j + 1}`);
       });
     });
     const failures = arr(`${at}.failures`, f?.failures);
@@ -542,7 +568,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       text(`${at}.failures[${j}].what`, x?.what);
       text(`${at}.failures[${j}].handling`, x?.handling);
       if (x?.mark !== undefined) oneOf(`${at}.failures[${j}].mark`, x.mark, PO_MARKS);
-      if (x?.mark === 'open') warn(`${at}.failures[${j}]`, `「${f.name}」第 ${x.step} 步「${x.what}」還沒定；列成待確認問題`);
+      if (x?.mark === 'open') warn(`${at}.failures[${j}]`, `「${f.name}」第 ${x.step} 步「${x.what}」還沒定；列成待確認問題`, 'failure-open', `${f.id}.${x.step}`);
     });
   });
 
@@ -594,13 +620,13 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       if (c?.keyStatus === 'ready' && !c.keys?.[p]) err(`${at}.keys.${p}`, `${c.name}標了 key 已交付，但沒有 ${PORT_LABEL[p]} key`);
     }
     if (!c) return;
-    if (c.keyStatus === 'pending') warn(at, `${c.name}的翻譯 key 還沒交付；列成待確認問題`);
+    if (c.keyStatus === 'pending') warn(at, `${c.name}的翻譯 key 還沒交付；列成待確認問題`, 'copy-key-pending', c.id);
     const changes = ports.map((p) => c.change?.[p]).filter(Boolean);
-    if (c.before !== undefined && changes.every((x) => x === 'reuse') && c.before !== c.after) warn(at, `${c.name}標沿用，但現況和調整後文案不同`);
-    if (c.before !== undefined && changes.includes('change') && c.before === c.after) warn(at, `${c.name}標改文案，但現況和調整後文案一樣`);
-    if (c.before !== undefined && changes.every((x) => x === 'reuse') && placeholders(c.before) !== placeholders(c.after)) warn(at, `${c.name}的插值名稱前後不同`);
+    if (c.before !== undefined && changes.every((x) => x === 'reuse') && c.before !== c.after) warn(at, `${c.name}標沿用，但現況和調整後文案不同`, 'copy-reuse-differs', c.id);
+    if (c.before !== undefined && changes.includes('change') && c.before === c.after) warn(at, `${c.name}標改文案，但現況和調整後文案一樣`, 'copy-change-same', c.id);
+    if (c.before !== undefined && changes.every((x) => x === 'reuse') && placeholders(c.before) !== placeholders(c.after)) warn(at, `${c.name}的插值名稱前後不同`, 'copy-placeholder-mismatch', c.id);
   });
-  if (!copy.length) warn('po.copy', '沒有文案與翻譯 key；畫面有文字變動時要列出來，多語系才驗得到');
+  if (!copy.length) warn('po.copy', '沒有文案與翻譯 key；畫面有文字變動時要列出來，多語系才驗得到', 'copy-empty', 'po');
 
   scenarios.forEach((x, i) => {
     const at = `po.scenarios[${i}]`;
@@ -610,8 +636,8 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     oneOf(`${at}.kind`, x?.kind, SCENARIO_KINDS);
     screenRefs(`${at}.screens`, x?.screens);
   });
-  for (const k of ['normal', 'empty', 'boundary', 'failure'] as const) if (!scenarios.some((x) => x?.kind === k)) warn('po.scenarios', `沒有「${SCENARIO_KIND_LABEL[k]}」類的測試情境`);
-  if (!scenarios.some((x) => x?.kind === 'i18n')) warn('po.scenarios', '沒有多語系情境；多語系常漏驗');
+  for (const k of ['normal', 'empty', 'boundary', 'failure'] as const) if (!scenarios.some((x) => x?.kind === k)) warn('po.scenarios', `沒有「${SCENARIO_KIND_LABEL[k]}」類的測試情境`, 'scenario-missing', k);
+  if (!scenarios.some((x) => x?.kind === 'i18n')) warn('po.scenarios', '沒有多語系情境；多語系常漏驗', 'scenario-missing', 'i18n');
 
   stages.forEach((g, i) => {
     const at = `po.stages[${i}]`;
@@ -621,7 +647,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     arr(`${at}.works`, g?.works).forEach((w) => workRef(`${at}.works`, w, false));
     arr(`${at}.scenarios`, g?.scenarios).forEach((x) => !scenarioIds.has(x) && err(`${at}.scenarios`, `情境 ${x} 不存在`));
   });
-  if (!stages.some((g) => g?.evidence === 'real')) warn('po.stages', '沒有真資料的階段；假資料通過不等於串接通過');
+  if (!stages.some((g) => g?.evidence === 'real')) warn('po.stages', '沒有真資料的階段；假資料通過不等於串接通過', 'stage-no-real', 'po');
 
   if (po.demo) {
     const d = po.demo;
@@ -653,7 +679,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       text(`po.backend.gaps[${i}].question`, g?.question, { optional: true });
     });
     for (const e of entitiesList.filter((x) => x?.kind === 'entity'))
-      for (const f of allFields(e)) if (!(po.backend.mappings ?? []).some((m) => m?.field === `${e.id}.${f.code}`)) warn('po.backend.mappings', `${e.code}.${f.code}（${e.name}的${f.name}）還沒對到後端欄位`);
+      for (const f of allFields(e)) if (!(po.backend.mappings ?? []).some((m) => m?.field === `${e.id}.${f.code}`)) warn('po.backend.mappings', `${e.code}.${f.code}（${e.name}的${f.name}）還沒對到後端欄位`, 'backend-unmapped', `${e.id}.${f.code}`);
   }
 
   return { errors, warnings };
@@ -664,8 +690,8 @@ export function checkApiSnapshots(apis: { id: string; name: string; spec?: strin
   const out: PoIssue[] = [];
   for (const a of apis) {
     const snap = snapshots[a.id];
-    if (a.spec && !snap) out.push({ path: `apis[${a.id}]`, message: `${a.name}有後端文件連結，但還沒擷取快照` });
-    if (snap && snap.spec !== a.spec) out.push({ path: `apis[${a.id}]`, message: `${a.name}的後端文件連結換了，快照是舊連結的內容，要重新擷取` });
+    if (a.spec && !snap) out.push({ path: `apis[${a.id}]`, message: `${a.name}有後端文件連結，但還沒擷取快照`, code: 'snapshot-missing', subject: a.id });
+    if (snap && snap.spec !== a.spec) out.push({ path: `apis[${a.id}]`, message: `${a.name}的後端文件連結換了，快照是舊連結的內容，要重新擷取`, code: 'snapshot-stale', subject: a.id });
   }
   return out;
 }

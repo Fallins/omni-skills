@@ -203,6 +203,9 @@ const squash = (s: string) => s.replace(/[。、，；：,.;:\s]/g, '');
 export interface PlanIssue {
   path: string;
   message: string;
+  /** 共用規格的警告才有：固定代碼與對象（例如 backend-unmapped、M1.reward），合起來當這條警告的固定 id */
+  code?: string;
+  subject?: string;
 }
 
 /** 依據裡的引文：「」框起來、去掉空白後至少 4 個字的片段。 */

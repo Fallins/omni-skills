@@ -10,9 +10,11 @@ import { figureVersionNote } from './plan-images.ts';
 import type { Block, Figure, Item, Mark, Plan, Question, Section, Source, Work } from './plan-schema.ts';
 import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL, apiPath } from './plan-schema.ts';
 import type { ApiSnapshots } from './plan-po.ts';
-import type { SharedPart } from './plan-po-render.ts';
-import { PO_CSS, SHARED_PARTS, apiChip, apiDialog, poMarkdown, poPages, poPartMarkdown, poPlanPartMarkdown, poWorkHtml, poWorkMarkdown } from './plan-po-render.ts';
-export { SHARED_PARTS };
+import type { DiagramSrc, SharedPart } from './plan-po-render.ts';
+import { PO_CSS, SHARED_PARTS, apiChip, apiDialog, poDiagrams, poMarkdown, poPages, poPartMarkdown, poPlanPartMarkdown, poWorkHtml, poWorkMarkdown } from './plan-po-render.ts';
+export { SHARED_PARTS, poDiagrams };
+export type { DiagramSrc };
+export type { PoDiagram } from './plan-po-render.ts';
 export type { SharedPart };
 
 /** 產出檔的標記。plan.ts 只覆寫帶這個標記的檔案，不會蓋掉人寫的計畫。 */
@@ -161,7 +163,7 @@ function mdQuestionImpact(plan: Plan, q: Question): string {
   return [names.join('、') || q.blocksNote, q.impactNote].filter(Boolean).join('。');
 }
 
-function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includeWorks?: boolean; po?: 'all' | 'plan' | 'none'; lint?: boolean } = {}): string {
+function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includeWorks?: boolean; po?: 'all' | 'plan' | 'none'; lint?: boolean; diagrams?: DiagramSrc } = {}): string {
   manifest = opts.manifest ?? [];
   const includeWorks = opts.includeWorks ?? true;
   const poMode = opts.po ?? 'all';
@@ -205,7 +207,7 @@ function renderPlanMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; include
     for (const s of plan.shared) push(`### ${s.title}`, '', ...mdSection(s));
   }
   if (plan.deploy) push(`## 5. ${plan.deploy.title}`, '', ...mdSection(plan.deploy));
-  if (poMode === 'all') push(...poMarkdown(plan, '6. 共用規格'));
+  if (poMode === 'all') push(...poMarkdown(plan, '6. 共用規格', opts.diagrams));
   if (poMode === 'plan') push(...poPlanPartMarkdown(plan));
 
   push(`## 附錄 ${letter('baseline')}　查核基準與來源`, '', ...mdItems(plan.baseline.items), '', ...mdSources(plan.baseline.sources));
@@ -266,17 +268,18 @@ const tidy = (lines: string[]) => `${lines.join('\n').replace(/\n{3,}/g, '\n\n')
  * includePo：false 時不含 PO 篇幅。
  * forLint：給排版檢查用，不含 PO 篇幅（PO 欄位由 plan-po.ts 檢查），代號對照也不放 API 路徑。
  */
-export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includePo?: boolean; forLint?: boolean } = {}): string {
+export function renderMarkdown(plan: Plan, opts: { manifest?: ImageEntry[]; includePo?: boolean; forLint?: boolean; diagrams?: DiagramSrc } = {}): string {
   const po = opts.includePo === false || opts.forLint ? 'none' : 'all';
-  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: true, po, lint: opts.forLint });
+  return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: true, po, lint: opts.forLint, diagrams: opts.diagrams });
 }
 
 /** 渲染單張工作卡的 Markdown（與 renderMarkdown 內的單張卡格式一致）。 */
-export function renderWorkMarkdown(plan: Plan, workId: string, opts: { manifest?: ImageEntry[] } = {}): string {
+/** diagrams：要嵌進 Markdown 的圖（poDiagrams 的 name → 圖片網址），例如上傳成 Jira 附件後的位置；沒給就只有表格 */
+export function renderWorkMarkdown(plan: Plan, workId: string, opts: { manifest?: ImageEntry[]; diagrams?: DiagramSrc } = {}): string {
   const work = plan.works.find((w) => w.id === workId);
   if (!work) throw new Error(`Unknown work id: ${workId}`);
   manifest = opts.manifest ?? [];
-  return tidy([...mdWork(plan, work), ...poWorkMarkdown(plan, work)]);
+  return tidy([...mdWork(plan, work), ...poWorkMarkdown(plan, work, opts.diagrams)]);
 }
 
 /**
@@ -285,12 +288,12 @@ export function renderWorkMarkdown(plan: Plan, workId: string, opts: { manifest?
  * - questions：確認管理（決策頁問題表與待確認追蹤）。
  * - acceptance、model、demo：PO 篇幅切出來的內部驗收重點、model／interface、Demo 議程；沒有 po 時報錯。
  */
-export function renderSharedMarkdown(plan: Plan, part: string = 'plan', opts: { manifest?: ImageEntry[] } = {}): string {
+export function renderSharedMarkdown(plan: Plan, part: string = 'plan', opts: { manifest?: ImageEntry[]; diagrams?: DiagramSrc } = {}): string {
   if (!SHARED_PARTS.includes(part as SharedPart)) throw new Error(`Unknown shared markdown part: ${part}`);
   if (part === 'plan') return renderPlanMarkdown(plan, { manifest: opts.manifest, includeWorks: false, po: 'plan' });
   manifest = opts.manifest ?? [];
   if (part === 'questions') return tidy(['## 確認管理', '', questionIntro(plan, '每題的背景與可先做的工作列在表格下方。'), '', ...mdQuestionTable(plan), ...mdQuestionDetails(plan)]);
-  return tidy(poPartMarkdown(plan, part as 'acceptance' | 'model' | 'demo'));
+  return tidy(poPartMarkdown(plan, part as 'acceptance' | 'model' | 'demo', opts.diagrams));
 }
 
 /** 總表的「要等」：開工前要等的列代號，只等一部分的標「部分」，串接時才要的放括號。 */

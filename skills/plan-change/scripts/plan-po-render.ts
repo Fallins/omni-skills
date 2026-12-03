@@ -78,6 +78,7 @@ function mdFlow(plan: Plan, f: PoFlow, h = '####'): string[] {
   return [
     `${h} ${f.name}`,
     '',
+    ...mdDiagram(`flow-${f.id}`, `${f.name}時序圖`),
     ...mdTable(['步驟', '從', '到', '內容', 'API'], f.steps.map((s, i) => [String(i + 1), ACTOR_LABEL[s.from], ACTOR_LABEL[s.to], s.text, (s.apis ?? []).map((a) => `${a} ${apiName(a)}`).join('、') || '—'])),
     '**失敗或刷新**',
     '',
@@ -139,7 +140,7 @@ function mdPortNotes(plan: Plan): string[] {
 
 function mdModel(plan: Plan): string[] {
   const { po, byId, screenName, typeText } = lookup(plan);
-  const out = ['### 資料模型', '', 'ER 圖只在 HTML 版；這裡用關係表和欄位表。', ''];
+  const out = ['### 資料模型', '', ...(diagramSrc.er ? mdDiagram('er', '資料模型關聯圖') : ['ER 圖只在 HTML 版；這裡用關係表和欄位表。', ''])];
   const rel = po.entities.flatMap((e) => (e.relations ?? []).map((r) => {
     const [a, b] = r.cardinality.split(':');
     const word = (c: string) => (c === 'n' ? '多個' : '一個');
@@ -285,9 +286,18 @@ function mdOwned(plan: Plan, work: string | undefined, level = 3): string[] {
   ];
 }
 
+/**
+ * Markdown 要嵌的圖：鍵是 poDiagrams 的 name，值是圖片網址或相對路徑（例如上傳到 Jira 的附件）。
+ * 沒給就只有表格；每個輸出函式開頭設定一次。
+ */
+export type DiagramSrc = Record<string, string>;
+let diagramSrc: DiagramSrc = {};
+const mdDiagram = (name: string, alt: string) => (diagramSrc[name] ? [`![${alt}](${diagramSrc[name]})`, ''] : []);
+
 /** 完整 Markdown 裡的 PO 篇幅（## 共用規格） */
-export function poMarkdown(plan: Plan, heading: string): string[] {
+export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {}): string[] {
   if (!plan.po) return [];
+  diagramSrc = diagrams;
   return [
     `## ${heading}`,
     '',
@@ -315,15 +325,17 @@ export function poPlanPartMarkdown(plan: Plan): string[] {
 }
 
 /** 工作卡子任務要附上的 PO 內容：做在哪一端，以及歸這張卡的規則、流程、邏輯、文案 */
-export function poWorkMarkdown(plan: Plan, w: Work): string[] {
+export function poWorkMarkdown(plan: Plan, w: Work, diagrams: DiagramSrc = {}): string[] {
   if (!plan.po) return [];
+  diagramSrc = diagrams;
   const out = [`**做在：**${(w.ports ?? []).map((p) => PORT_LABEL[p]).join('、') || '—'}`, ''];
   return [...out, ...mdOwned(plan, w.id, 4), ...mdCopy(plan, w.id, 4)];
 }
 
 /** PO 篇幅切出來的共用子任務（acceptance、model、demo） */
-export function poPartMarkdown(plan: Plan, part: Exclude<SharedPart, 'plan' | 'questions'>): string[] {
+export function poPartMarkdown(plan: Plan, part: Exclude<SharedPart, 'plan' | 'questions'>, diagrams: DiagramSrc = {}): string[] {
   if (!plan.po) throw new Error(`Shared part "${part}" needs plan.po`);
+  diagramSrc = diagrams;
   if (part === 'acceptance') return ['## 內部驗收重點', '', ...mdScenarios(plan), ...mdStages(plan)];
   if (part === 'model') return ['## model／interface', '', ...mdModel(plan), ...mdData(plan), ...mdApis(plan), ...mdBackend(plan), ...mdOwned(plan, undefined)];
   if (!plan.po.demo) throw new Error('Shared part "demo" needs plan.po.demo');
@@ -348,6 +360,48 @@ export function apiChip(api: Api | undefined, id: string, withName = true): stri
 }
 
 /** ER 圖：由上往下分層、資料表樣式方塊、鴉爪記號；有後端對照時標來源 API。 */
+/** 每個實體的資料來源 API（由後端對照推得） */
+function apiSourcesOf(plan: Plan): Map<string, Api[]> {
+  const out = new Map<string, Api[]>();
+  for (const m of plan.po?.backend?.mappings ?? []) {
+    const id = m.field.split('.')[0];
+    const list = out.get(id) ?? [];
+    const a = plan.apis.find((x) => x.id === m.api);
+    if (a && !list.includes(a)) list.push(a);
+    out.set(id, list);
+  }
+  return out;
+}
+
+export interface PoDiagram {
+  /** 固定名稱：er、flow-F1；拿來當附件檔名與 Markdown 的 diagrams 鍵 */
+  name: string;
+  title: string;
+  width: number;
+  height: number;
+  /** 單獨的 SVG 檔：內含樣式與白底，不依賴頁面 CSS，可以直接轉成 PNG */
+  svg: string;
+}
+
+/** 單獨輸出 ER 圖與每條流程的時序圖，給 Jira 附件之類不能放 HTML 的地方轉成圖片用 */
+export function poDiagrams(plan: Plan): PoDiagram[] {
+  const po = plan.po;
+  if (!po) return [];
+  const apiName = (id: string) => plan.apis.find((a) => a.id === id)?.name ?? id;
+  const standalone = (name: string, title: string, svg: string): PoDiagram => {
+    const m = /^<svg class="([^"]+)" viewBox="0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)" style="[^"]*"/.exec(svg);
+    if (!m) throw new Error(`diagram ${name}: unexpected svg header`);
+    const [, cls, w, h] = m;
+    const head = `<svg class="${cls}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="-apple-system,BlinkMacSystemFont,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif"`;
+    const body = svg.slice(m[0].length).replace(/^([^>]*>)/, `$1<style>${DIAGRAM_CSS}</style><rect width="100%" height="100%" fill="#fff"/>`);
+    return { name, title, width: Number(w), height: Number(h), svg: `${head}${body}` };
+  };
+  const out: PoDiagram[] = [];
+  if (po.entities.some((e) => e.kind === 'entity')) out.push(standalone('er', '資料模型關聯圖', erSvg(po, apiSourcesOf(plan))));
+  for (const f of po.flows) out.push(standalone(`flow-${f.id}`, `${f.name}時序圖`, seqSvg(f, apiName)));
+  return out;
+}
+
 export function erSvg(po: PoSection, apiSources: Map<string, Api[]>): string {
   const ents = po.entities.filter((e) => e.kind === 'entity');
   if (!ents.length) return '';
@@ -513,14 +567,7 @@ export function poPages(plan: Plan, opts: { inline: Inline; print: boolean }): P
   const entRef = (id: string) => `<code>${esc(byId.get(id)?.code ?? id)}</code><span class="zh">${esc(byId.get(id)?.name ?? '')}</span>`;
   const mark = (m?: PoMark) => `<span class="pmark ${m ?? 'suggest'}">${MARK_LABEL[m ?? 'suggest']}</span>`;
   const open = opts.print ? ' open' : '';
-  const apiSources = new Map<string, Api[]>();
-  for (const m of po.backend?.mappings ?? []) {
-    const id = m.field.split('.')[0];
-    const list = apiSources.get(id) ?? [];
-    const a = apiById.get(m.api);
-    if (a && !list.includes(a)) list.push(a);
-    apiSources.set(id, list);
-  }
+  const apiSources = apiSourcesOf(plan);
   const mapOf = (ref: string) => (po.backend?.mappings ?? []).filter((m) => m.field === ref).map((m) => `${chip(m.api, false)} <code>${esc(m.path)}</code>`).join('<br>');
   const wrap = (title: string, inner: string) => `<div class="po"><h2>${esc(title)}</h2>${inner}</div>`;
   const pages: PoPage[] = [];
@@ -788,6 +835,19 @@ function apiDialogScript(APIS: Record<string, { id: string; name: string; path: 
   });
 }
 
+/** ER 圖與時序圖的樣式：HTML 和單獨輸出的 SVG 共用 */
+const DIAGRAM_CSS = `svg .rel{fill:none;stroke:#6b7480;stroke-width:1.5}svg .mk{fill:none;stroke:#1f2328;stroke-width:1.6}
+svg.po-er .box{fill:#fff;stroke:#b8c0c9}svg.po-er .head{fill:#e7f3ec}
+svg.po-er .nm{font-weight:700;font-size:14.5px;fill:#1f2328}svg.po-er .cd{font:12.5px ui-monospace,Menlo,monospace;fill:#5b636e}
+svg.po-er .f{font:12.5px ui-monospace,Menlo,monospace;fill:#1f2328}svg.po-er .t{font:12px ui-monospace,Menlo,monospace;fill:#7d8590}
+svg.po-er .sep{stroke:#eef0f2}svg.po-er .req{fill:#1f2328}svg.po-er .opt{fill:#fff;stroke:#8b949e;stroke-width:1.5}
+svg.po-er .band{fill:#f6efcf}svg.po-er .bandt{font-size:12px;fill:#7a5c00}
+svg.po-er .src{font-size:12.5px;fill:#1c4fb0;cursor:pointer;text-decoration:underline}
+svg.po-er .pill{fill:#fff;stroke:#d0d7de}svg.po-er .rl{font-size:12px;fill:#5b636e}
+svg.po-seq .actor{fill:#e7f3ec;stroke:#b8c0c9}svg.po-seq .an{font-size:13.5px;font-weight:700}svg.po-seq .life{stroke:#c4cbd3;stroke-dasharray:4 4}
+svg.po-seq .msg{stroke:#5b636e;stroke-width:1.4}svg.po-seq .msg.back{stroke-dasharray:5 3}svg.po-seq .mt{font-size:13px;fill:#1f2328}
+svg .apichip{cursor:pointer}svg .apichip rect{fill:#e8eefc;stroke:#9db4e8}svg .apichip text{font:12px ui-monospace,Menlo,monospace;fill:#1c4fb0}`;
+
 export const PO_CSS = `
 .po{--blue:#1c4fb0;--err:#cf222e}
 .po .sub{color:var(--muted);font-size:13px}.po .warn{color:var(--warn)}
@@ -830,17 +890,7 @@ export const PO_CSS = `
 .po .gaps li{display:flex;gap:4px;margin:8px 0}
 .po-work{border:1px dashed var(--line);border-radius:8px;padding:2px 14px;margin:8px 0 12px}
 button.api-chip{font-family:inherit;font-size:12.5px;line-height:1.4;color:#1c4fb0;background:#eef3fd;border:1px solid #c5d4f3;border-radius:999px;padding:1px 10px;margin:2px 4px 2px 0;cursor:pointer;white-space:nowrap}button.api-chip:hover{background:#dde8fb}button.api-chip .ext{margin-left:3px;font-size:11px}
-svg .rel{fill:none;stroke:#6b7480;stroke-width:1.5}svg .mk{fill:none;stroke:#1f2328;stroke-width:1.6}
-svg.po-er .box{fill:#fff;stroke:#b8c0c9}svg.po-er .head{fill:#e7f3ec}
-svg.po-er .nm{font-weight:700;font-size:14.5px;fill:#1f2328}svg.po-er .cd{font:12.5px ui-monospace,Menlo,monospace;fill:#5b636e}
-svg.po-er .f{font:12.5px ui-monospace,Menlo,monospace;fill:#1f2328}svg.po-er .t{font:12px ui-monospace,Menlo,monospace;fill:#7d8590}
-svg.po-er .sep{stroke:#eef0f2}svg.po-er .req{fill:#1f2328}svg.po-er .opt{fill:#fff;stroke:#8b949e;stroke-width:1.5}
-svg.po-er .band{fill:#f6efcf}svg.po-er .bandt{font-size:12px;fill:#7a5c00}
-svg.po-er .src{font-size:12.5px;fill:#1c4fb0;cursor:pointer;text-decoration:underline}
-svg.po-er .pill{fill:#fff;stroke:#d0d7de}svg.po-er .rl{font-size:12px;fill:#5b636e}
-svg.po-seq .actor{fill:#e7f3ec;stroke:#b8c0c9}svg.po-seq .an{font-size:13.5px;font-weight:700}svg.po-seq .life{stroke:#c4cbd3;stroke-dasharray:4 4}
-svg.po-seq .msg{stroke:#5b636e;stroke-width:1.4}svg.po-seq .msg.back{stroke-dasharray:5 3}svg.po-seq .mt{font-size:13px;fill:#1f2328}
-svg .apichip{cursor:pointer}svg .apichip rect{fill:#e8eefc;stroke:#9db4e8}svg .apichip text{font:12px ui-monospace,Menlo,monospace;fill:#1c4fb0}
+${DIAGRAM_CSS}
 dialog#po-api-dlg{width:min(1100px,92vw);height:min(760px,88vh);padding:0;border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.25);flex-direction:column}
 dialog#po-api-dlg[open]{display:flex}dialog#po-api-dlg::backdrop{background:rgba(15,23,32,.45)}
 dialog#po-api-dlg header{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line)}
