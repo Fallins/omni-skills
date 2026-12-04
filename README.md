@@ -89,6 +89,7 @@ G1 新增的路由草案在 [docs/skill-routing-rule-draft.md](docs/skill-routin
 
 | 名稱 | 用途 | 怎麼用 |
 |------|------|--------|
+| `songwriting-craft` | 從情境和曲風寫完整歌詞與 AI 音樂曲風提示，也可評改或寫旋律草案。只交文字 | Codex：`$songwriting-craft` 加上曲風、情境及選填限制。可只要歌詞或提示 |
 | `enroll` | 把目前 git 納管進 agent-work：建專案工作區與 tracker。公司不改業務 git。概念：[docs/agent-work.md](docs/agent-work.md) | 說「納管」「enroll」或 `/enroll`。可被模型叫。 |
 | `eli5` | 用 HTML 視覺解釋現有程式怎麼跑（Confirmed／Inferred／Unknown） | 「ELI5 這個流程」；產出在**被解釋的專案** `.agent-artifacts/eli5/`。不要改 production code。 |
 | `frontend-design` | 新 UI、大型視覺調整、設計 polish；強調 typography、composition、hierarchy 與 distinctive design | `/frontend-design` 或「用 frontend-design 設計這個頁面」 |
