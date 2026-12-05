@@ -50,6 +50,7 @@ The G1 routing draft lives at [docs/skill-routing-rule-draft.md](docs/skill-rout
 
 | Name | Purpose | How to use |
 |------|---------|------------|
+| `songwriting-craft` | Turn a scene and genre into complete lyrics and a separate AI music style prompt. Also supports critique and melody sketches; text only | In Codex, use `$songwriting-craft` with a genre, scene, and optional constraints. Request just lyrics or a style prompt if needed |
 | `enroll` | Enroll the current git into agent-work (workspace folder + tracker). Does not modify company git. See [docs/agent-work.md](docs/agent-work.md) | Say "enroll" or `/enroll` |
 | `eli5` | Read-only HTML visual explanation of how code actually runs | "ELI5 this flow"; output in `.agent-artifacts/eli5/` |
 | `frontend-design` | New UI, substantial visual redesign or polish; typography, composition, hierarchy | `/frontend-design` |
