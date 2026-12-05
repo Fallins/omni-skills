@@ -1,0 +1,70 @@
+.work-card-v6 { --card-body:var(--body); --card-subheading:var(--group); font-size:var(--card-body); line-height:var(--leading); min-inline-size:0 }
+.work-card-v6 .work-section { padding-block:var(--s6); border-block-start:1px solid var(--line) }
+.work-card-v6 .work-section>h3:first-child { display:flex; align-items:baseline; gap:var(--s3); font-size:var(--section); margin:0 0 var(--s4); line-height:1.35; letter-spacing:-.02em }
+.work-card-v6 .work-section>h3:first-child small { color:var(--ok); font:600 var(--small)/1.4 ui-monospace,monospace }
+.work-card-v6 :is(h4,h5,.work-section>h3:not(:first-child)) { font-size:var(--card-subheading); font-weight:var(--medium); margin:var(--s4) 0 var(--s2); line-height:1.45 }
+.work-card-v6 h4 small { font-weight:normal; color:var(--muted) }
+.work-card-v6 :is(p,li,th,td,dd) { font-size:var(--card-body); line-height:var(--leading) }
+.work-card-v6 .gallery:not(.review-media) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); align-items:start; gap:var(--s3) }
+.work-card-v6 .gallery figcaption { grid-column:1/-1 }
+.work-card-v6 .shot img { max-width:100%; height:var(--thumb); object-fit:contain; object-position:top left }
+.work-card-v6 .card-source-group { margin-block:var(--s3); border:1px solid var(--line); border-radius:var(--s2); padding:var(--s3); min-width:0 }
+.work-card-v6 .card-source-group[data-source-parent]:not([data-source-parent=""]) { margin-inline-start:0 }
+.work-card-v6 .card-source-group>h4 { margin:0 0 var(--s2) }
+.work-card-v6 .work-changes-table { margin:0 }
+.work-card-v6 .card-panels { display:grid; --panel-min:360px; grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--panel-min)),1fr)); gap:var(--s3) }
+.work-card-v6 .card-panels>.ui-panel:not([hidden]) { display:flex; flex-direction:column; align-items:flex-start; min-width:0; border:1px solid var(--line); border-radius:var(--s2); margin:var(--s2) 0 0; padding:var(--s3) }
+.work-card-v6 .card-panels>.ui-panel>button { margin-block-start:auto; align-self:flex-end }
+.work-card-v6 .card-panels :is(pre,ul,p) { max-width:100%; box-sizing:border-box; margin-block:0 var(--s2) }
+.work-card-v6 pre { overflow-x:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:var(--s3); background:var(--soft) }
+.work-card-v6 .code-token { color:var(--ok) }
+.work-card-v6 .scroll { box-sizing:border-box; overflow:auto; max-width:100%; border:1px solid var(--line); border-radius:var(--s2); background:var(--soft) }
+.work-card-v6 .scroll svg { display:block; max-width:none }
+.work-card-v6 .card-port-note { display:grid; grid-template-columns:9em minmax(0,1fr); gap:var(--s3); padding-block:var(--s2); border-bottom:1px solid var(--line) }
+.work-card-v6 .card-port-note>span { color:var(--muted); font-weight:var(--medium) }
+.work-card-v6 .checks { padding:var(--s3); border:1px solid var(--line); border-radius:var(--s2) }
+.work-card-v6 [data-block="risk"] { padding:var(--s2) var(--s3); border-inline-start:3px solid var(--line); background:var(--soft) }
+@media(max-width:800px) {
+  .work-card-v6 .card-port-note { grid-template-columns:minmax(0,1fr); gap:var(--s1) }
+}
+@media print {
+  .work-card-v6 .scroll { overflow:visible }
+  .work-card-v6 .scroll svg { max-width:100%; min-width:0!important; height:auto }
+  .work-card-v6 pre { white-space:pre-wrap }
+}
+
+.work-card-v6 .panel-title { font-size:var(--small); margin-block-end:var(--s2) }
+.work-card-v6 [data-block="design"] small { color:var(--muted) }
+.work-card-v6 .gallery .missing { grid-column:1/-1 }
+.work-card-v6 .gallery .shot:not(.missing) { width:100% }
+.work-card-v6 .gallery .shot:not(.missing) img { width:auto }
+.work-card-v6 [data-card-logic] .lbl { font-weight:var(--medium); margin-block-start:var(--s2) }
+/* The dossier belongs to the active work card. The surrounding reader keeps its own navigation. */
+.page>h2:has(+.work-card-v6),.work-card-v6 { --card-hero:color-mix(in srgb,var(--ok) 36%,var(--ink)); --card-tint:var(--tint); --card-gutter:var(--s6) }
+.page>h2:has(+.work-card-v6) { background:var(--card-hero); color:var(--paper); padding:var(--s6) var(--card-gutter) 0; border-radius:var(--s4) var(--s4) 0 0; line-height:1.25; font-size:var(--page); margin:0 }
+.page>h2:has(+.work-card-v6) .code { background:color-mix(in srgb,var(--paper) 14%,var(--card-hero)); color:var(--paper) }
+.page>h2:has(+.work-card-v6) .stars { color:color-mix(in srgb,var(--warn) 40%,var(--paper)); font-size:var(--group) }
+.work-card-v6 { border:1px solid var(--line); border-top:0; border-radius:0 0 var(--s4) var(--s4); padding:0 var(--card-gutter) var(--s4) }
+.page .work-card-v6>.summary { max-width:none; margin:0 calc(-1 * var(--card-gutter)); background:var(--card-hero); color:var(--paper); padding:var(--s2) var(--card-gutter) var(--s4) }
+.work-card-v6>h3:has(+.facts) { margin-block:var(--s3) var(--s1) }
+.work-card-v6 dl.facts { background:var(--card-tint); margin-block:0 var(--s3); padding:var(--s3) }
+.work-card-v6 :is([data-card-flow],[data-card-logic]) { background:var(--card-tint); border:1px solid var(--line); border-radius:var(--s2); padding:var(--s3); margin-block:var(--s2) }
+.work-card-v6 :is([data-card-flow],[data-card-logic]) h5 { margin-block-start:0 }
+.work-card-v6 .work-section :is([data-block="changes"],[data-block="keep"]) { border:1px solid var(--line); border-radius:var(--s2); margin-block:var(--s3) }
+.work-card-v6 :is([data-block="changes"],[data-block="keep"])>h4 { background:var(--card-tint); margin:0; padding:var(--s2) var(--s3); border-bottom:1px solid var(--line) }
+.work-card-v6 .card-source-group { border:0; margin:0; padding:var(--s3) }
+.work-card-v6 .card-source-group>h4 { background:var(--soft); padding:var(--s2); padding-inline-start:calc(var(--s2) + min(var(--source-depth,0),3) * var(--s3)); border:1px solid var(--line); margin:0; font-size:var(--card-body) }
+.work-card-v6 .work-changes-table td[data-change="target"] { background:var(--card-tint) }
+.work-card-v6 .work-changes-table { border:1px solid var(--line) }
+.work-card-v6 .work-changes-table .tools-cell { background:var(--soft) }
+.work-card-v6 pre { background:var(--code-surface); color:var(--paper); border-radius:var(--s2) }
+.work-card-v6 pre code { background:transparent; color:inherit }
+.work-card-v6 pre .code-token { color:color-mix(in srgb,var(--ok) 28%,var(--paper)) }
+.work-card-v6 .work-resource summary { font-size:var(--card-subheading) }
+.work-card-v6 .work-section [data-block="risk"] { border-color:var(--warn); background:color-mix(in srgb,var(--warn) 6%,var(--paper)) }
+@media(max-width:800px) {
+  .page>h2:has(+.work-card-v6),.work-card-v6 { --card-gutter:var(--s3) }
+}
+@media print {
+  .page>h2:has(+.work-card-v6),.work-card-v6 { print-color-adjust:exact }
+}

@@ -1,0 +1,118 @@
+import { strict as assert } from 'node:assert';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { renderHtml } from '../../skills/plan-change/scripts/plan-render.ts';
+import { bindOverviewGraph, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { checkLedger } from '../../skills/plan-change/scripts/plan-coverage.ts';
+import { poPlan } from './fixtures/po-plan.ts';
+
+test('one stage with identical start conditions and only deferred handoffs needs review', () => {
+  const plan = poPlan();
+  plan.works[0].dependsOn = [];
+  plan.works[1].dependsOn = [{id:'T1',later:true,note:'日期'}];
+  for (const w of plan.works) w.start = '有測資即可開工';
+  const warnings = () => checkLedger(plan,[]).warnings.filter(x=>x.code==='ledger-handoff');
+  assert.equal(warnings().length,1);
+  plan.works[1].start = '可先用日期範例繪圖，聯測時再取實際日期';
+  assert.deepEqual(warnings(),[]);
+});
+
+test('the same reader preserves diagrams, API examples and readable rule rows across pages', {
+  skip: spawnSync('agent-browser',['--version']).status !== 0 && 'browser unavailable'
+}, async t => {
+  const dir = mkdtempSync(join(tmpdir(),'reader-'));
+  const file = join(dir,'plan.html');
+  const run = (...args:string[]) => execFileSync('agent-browser',['--session',basename(dir),...args],{encoding:'utf8'});
+  const check = (code:string) => JSON.parse(run('--json','eval',code)).data.result;
+  t.after(() => {run('close');rmSync(dir,{recursive:true,force:true})});
+  const p = poPlan();
+  p.works[0].dependsOn=[];
+  p.works[1].dependsOn=[{id:'T1',later:true,note:'共用月曆入口'}];
+  const rule={id:'S1-0001',doc:'main.md',heading:'日期',text:'顯示日期',hash:'abcd'};
+  p.ledger=[{rule:rule.id,works:['T1'],status:'add',change:'顯示日期',pseudo:'showDate()'}];
+  const api=p.apis.find(a=>a.id==='#2')!;
+  api.spec='https://example.org/calendar';
+  delete p.apis.find(a=>a.id==='#3')!.spec;
+  const snapshot='<h3>月曆</h3><table><tr><td>Request</td><td><pre>{"d":2}</pre></td></tr>'+
+    '<tr><td><p>Response</p></td><td><pre>{\n"nested": {\n"value": "example" // keep me\n"day": 1\n}\n}</pre><p>完整備註</p></td></tr></table>';
+  p.po!.copy.push({ ...p.po!.copy[0], id:'K2', before:'今天', after:'今天',
+    keys:{web:'calendar.today',app:'calendar_today'},change:{web:'reuse',app:'reuse'} });
+  p.works[0].resourceReview!.translations=['K1','K2'];
+  writeFileSync(file,renderHtml(p,{rules:[rule],resourceWarnings:[],snapshots:{'#2':{spec:api.spec,html:snapshot,sourceVersion:'1',capturedAt:'2026-01-01'}}}));
+  run('--allow-file-access','open',pathToFileURL(file).href);
+  check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
+  await t.test('table Response folds independently even with non-JSON and restores both openers',()=>{
+    for (const [id,tag] of [['po-flows','g'],['T1','a']]) {
+      assert.deepEqual(check(`(async()=>{
+        go("${id}");
+        const b=document.querySelector('#${id} ${tag}[data-api="#2"]');
+        if(b.closest('details')) b.closest('details').open=true;
+        b.focus();b.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+        const d=document.querySelector("dialog[open]"), out=[];
+        const part=[...d.querySelectorAll("summary")].find(s=>s.textContent.trim()==='Response');
+        if(part){
+          part.click();out.push(!part.parentElement.open);
+          part.click();out.push(part.parentElement.open && part.parentElement.textContent.includes('example') && part.parentElement.textContent.includes('完整備註'));
+        }
+        const nested=part?.parentElement?.querySelector('.jtree .jn .jn');
+        out.push(!!nested && nested.textContent.includes('keep me'));
+        d.close();await new Promise(r=>setTimeout(r,80));out.push(document.activeElement===b);return out
+      })()`),[true,true,true,true]);
+    }
+  });
+  await t.test('API without a document keeps the work card active',()=>{
+    assert.equal(check(`(()=>{go('T1');const b=document.querySelector('#T1 a[data-api="#3"]');if (b.closest('details')) b.closest('details').open=true;b.click();const pg=document.querySelector('.page.active').id;document.querySelector('dialog[open]').close();return pg})()`),'T1');
+  });
+  await t.test('same-column lines and labels fit, with instructions beside the title',()=>{
+    assert.deepEqual(check(`(()=>{go('overview');const svg=document.querySelector('#overview .dag');
+      const d=svg.closest('details');d.open=true;
+      const bounds=svg.viewBox.baseVal.width;
+      return [Array.from(svg.querySelectorAll('.e,.lbl')).every(e=>e.getBBox().x+e.getBBox().width<=bounds),!!d.querySelector('summary [data-ui=help]')]
+    })()`),[true,true]);
+  });
+  await t.test('summary and rule text share the body size and retain labels at 700px',()=>{
+    run('set','viewport','700','900');
+    assert.deepEqual(check(`(()=>{go('T1');const body=getComputedStyle(document.querySelector('#T1 [data-change=now]')).fontSize;
+      go('spec-map');const e=document.querySelector('[data-column="現在"]');
+      return [body,getComputedStyle(e).fontSize,getComputedStyle(e,'::before').content]
+    })()`),['14px','14px','"現在"']);
+  });
+  await t.test('a card opens the exact reused translation with its column labels on mobile',()=>{
+    run('set','viewport','375','900');
+    assert.deepEqual(check(`(()=>{
+      go('T1');
+      const card=document.querySelector('#T1 .copy-reference');
+      const target=document.querySelector('#po-K2'), ref=target.closest('details');
+      const closed=!card.open && !ref.open;
+      card.querySelector('summary').click();
+      card.querySelector('a[href="#po-K2"]').click();
+      const cell=target.querySelector('td');
+      return [closed,ref.open,document.querySelector('.page.active').id,
+        getComputedStyle(cell,'::before').content, getComputedStyle(cell).fontSize,
+        document.documentElement.scrollWidth<=innerWidth];
+    })()`),[true,true,'po-copy','"用途"','14px',true]);
+  });
+  await t.test('thirty independent starts keep every label inside the diagram after resizing',()=>{
+    const graph = renderGraphSvg(Array.from({length:30},(_,i)=>({
+      id:'T'+(i+1), name:'日期與時區', stars:2 as const,
+      dependsOn:i ? [{id:'T1',later:true,note:'共用日期與時區設定'}] : []
+    })));
+    const stress = join(dir,'stages.html');
+    writeFileSync(stress,'<!doctype html><meta charset="utf-8"><style>.dag{font-size:13px;max-width:100%;height:auto}</style><div id="overview">'+graph+'</div><script>('+bindOverviewGraph.toString()+')()</script>');
+    run('open',pathToFileURL(stress).href);
+    for (const width of [375,1280]) {
+      run('set','viewport',String(width),'900');
+      assert.deepEqual(check(`(async()=>{
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const svg=document.querySelector('.dag'), w=svg.viewBox.baseVal.width;
+        return [svg.querySelectorAll('.n').length,svg.querySelectorAll('.e').length,
+          Array.from(svg.querySelectorAll('.lbl,.e')).every(x=>x.getBBox().x+x.getBBox().width<=w),
+          document.documentElement.scrollWidth<=innerWidth]
+      })()`),[30,29,true,true]);
+    }
+  });
+});

@@ -50,7 +50,8 @@ export const isHard = (d: Dependency) => !d.later && !d.part;
 
 /**
  * 批次：不用等任何工作的是第 1 批；其餘是「開工前要等的工作」最晚那批再加 1。
- * 只等一部分的：不早於對方的批次（對方交出那部分後就能同時做）。串接時才要的依賴不影響批次。
+ * 只等一部分的也一樣排在對方的下一批：對方交出那部分之前沒辦法開工。之後兩項可以同時做，由完成批次與「可同時做」表達。
+ * 串接時才要的依賴不影響批次。
  */
 export function computeStages(nodes: GraphNode[]): Map<string, number> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -61,7 +62,7 @@ export function computeStages(nodes: GraphNode[]): Map<string, number> {
     if (seen.has(id)) return 1;
     seen.add(id);
     const deps = (byId.get(id)?.dependsOn ?? []).filter((d) => !d.later && byId.has(d.id));
-    const value = Math.max(1, ...deps.map((d) => resolve(d.id, seen) + (d.part ? 0 : 1)));
+    const value = Math.max(1, ...deps.map((d) => resolve(d.id, seen) + 1));
     stage.set(id, value);
     return value;
   };
@@ -202,19 +203,43 @@ export function stageLabel(stage: number): string {
  * 分批流程圖。由左到右是批次；預設畫開工前要等的實線（省略推得出的線）與只等一部分的點線。
  * 滑過一項工作：只亮出它的線，並顯示它串接時才要的虛線。點節點開卡片。
  */
-export function renderGraphSvg(nodes: GraphNode[]): string {
+export function renderGraphSvg(nodes: GraphNode[], brief?: { summaries: ReadonlyMap<string,string> }): string {
+  const marker = brief ? 'brief-flow-arrow' : 'arrow';
   const stages = computeStages(nodes);
   const finishes = computeFinishStages(nodes);
   const columns = orderColumns(nodes, stages);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const pos = new Map<string, { x: number; y: number }>();
-  columns.forEach((col, c) => col.forEach((id, r) => pos.set(id, { x: PAD_X + c * COL_W, y: PAD_TOP + r * (BOX_H + GAP_Y) })));
-  const rows = Math.max(...columns.map((c) => c.length));
-  const width = PAD_X * 2 + (columns.length - 1) * COL_W + BOX_W;
+  // Include the side rails and label extents, even when all work shares one stage.
+  const columnsX: number[] = [];
+  const labelText = (d: Dependency) => d.note + (d.later ? '（串接）' : d.part ? '（部分）' : '');
+  const gaps = columns.map(() => 0);
+  const lanes = new Map<Dependency, number>();
+  const rails = columns.map(() => 0);
+  for (const node of nodes) for (const d of node.dependsOn) {
+    if (!byId.has(d.id)) continue;
+    const a = stages.get(d.id)! - 1, b = stages.get(node.id)! - 1;
+    const size = Array.from(labelText(d)).length * 14 + 24;
+    if (a === b) {
+      const bend = 36 + rails[a]++ * 12;
+      lanes.set(d,bend);
+      gaps[a] = Math.max(gaps[a],bend + PAD_X,size);
+    } else {
+      for (const side of [Math.min(a,b),Math.max(a,b)-1])
+        gaps[side] = Math.max(gaps[side],size);
+    }
+  }
+  let width = PAD_X;
+  columns.forEach((col,c) => {
+    columnsX.push(width);
+    col.forEach((id,r) => pos.set(id,{x:width,y:PAD_TOP + r * (BOX_H + GAP_Y)}));
+    width += BOX_W + Math.max(gaps[c],c === columns.length - 1 ? PAD_X : COL_W-BOX_W);
+  });
+  const rows = Math.max(0,...columns.map((c) => c.length));
   const height = PAD_TOP + rows * (BOX_H + GAP_Y);
 
   const headers = columns
-    .map((_, c) => `<text class="stage ${stageClass(c + 1)}" x="${PAD_X + c * COL_W}" y="20">${esc(stageLabel(c + 1))}</text>`)
+    .map((_, c) => `<text class="stage ${stageClass(c + 1)}" x="${columnsX[c]}" y="20"${brief ? ` data-stage="${c+1}"` : ''}>${esc(stageLabel(c + 1))}</text>`)
     .join('');
 
   const drawn = new Set(drawnHardEdges(nodes).map((e) => `${e.from}>${e.to}`));
@@ -240,10 +265,15 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
         path = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2 - 6},${y2}`;
         nearTarget = { x: x2 - 10, y: y2 - 7, anchor: 'end' };
         nearSource = { x: x1 + 8, y: y1 - 7, anchor: 'start' };
+      } else if (from.x > to.x) {
+        const right = to.x + BOX_W, mid = (from.x + right) / 2;
+        path = `M${from.x},${y1} C${mid},${y1} ${mid},${y2} ${right+6},${y2}`;
+        nearTarget = {x:right+10,y:y2-7,anchor:'start'};
+        nearSource = {x:from.x-8,y:y1-7,anchor:'end'};
       } else {
-        // 同一批或往回的依賴（串接時才要、只等一部分）：從右側繞出去再接回
+        // 同一批的依賴（串接時才要、只等一部分）：從右側繞出去再接回
         const x = Math.max(from.x, to.x) + BOX_W;
-        path = `M${from.x + BOX_W},${y1} C${x + 36},${y1} ${x + 36},${y2} ${to.x + BOX_W + 6},${y2}`;
+        path = `M${from.x + BOX_W},${y1} C${x + lanes.get(d)!},${y1} ${x + lanes.get(d)!},${y2} ${to.x + BOX_W + 6},${y2}`;
         nearTarget = { x: to.x + BOX_W + 12, y: y2 - 7, anchor: 'start' };
         nearSource = { x: from.x + BOX_W + 12, y: y1 - 7, anchor: 'start' };
       }
@@ -254,7 +284,7 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
       const title = `${byId.get(n.id)?.name ?? n.id} 要等 ${byId.get(d.id)?.name ?? d.id}：${d.note}${suffix}${d.basis ? `\n依據：${d.basis}` : ''}`;
       // 看得見的線 + 加粗的透明感應區（滑過線也能亮起）；說明文字另外放最上層，滑過方塊或線時顯示
       edges.push(`<g class="eg ${cls}"><path class="e" d="${path}"/><path class="hit" d="${path}"><title>${esc(title)}</title></path></g>`);
-      const text = `${esc(d.note)}${d.later ? '（串接）' : d.part ? '（部分）' : ''}`;
+      const text = esc(labelText(d));
       for (const [side, at] of [['lt', nearTarget], ['ls', nearSource]] as const) {
         labels.push(`<text class="lbl ${side} ${cls}" x="${Math.round(at.x)}" y="${Math.round(at.y)}" text-anchor="${at.anchor}">${text}</text>`);
       }
@@ -272,7 +302,10 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
       const waits = hardIds.length >= COLLECTOR_MIN ? ` · 要等 ${compressCodes(hardIds).join('、')}` : '';
       const finish = finishes.get(n.id) ?? 1;
       const done = finish > (stages.get(n.id) ?? 1) ? ` · 完成${circled(finish)}` : '';
-      return `<a href="#${n.id}" class="n n-${n.id} ${stageClass(stages.get(n.id) ?? 1)}"><rect x="${p.x}" y="${p.y}" width="${BOX_W}" height="${BOX_H}" rx="8"/><rect class="bar" x="${p.x}" y="${p.y + 8}" width="4" height="${BOX_H - 16}" rx="2"/><text class="name">${text}</text><text class="meta" x="${p.x + 12}" y="${p.y + BOX_H - 10}">${n.id} · ${'★'.repeat(n.stars)}${esc(waits)}${esc(done)}</text></a>`;
+      const meta = brief ? esc(n.id + waits + done) : `${n.id} · ${'★'.repeat(n.stars)}${esc(waits)}${esc(done)}`;
+      const summary = brief?.summaries.get(n.id) ?? '';
+      const extra = brief ? ` tabindex="0" data-id="${esc(n.id)}" data-stage="${stages.get(n.id)}" data-row="${p.y}" data-name="${esc(n.name)}" data-summary="${esc(summary)}" data-handoff="${esc((waits+done).trim())}" aria-label="${esc(n.id+' '+n.name)}"` : '';
+      return `<a href="#${n.id}" class="n n-${n.id} ${stageClass(stages.get(n.id) ?? 1)}"${extra}><rect x="${p.x}" y="${p.y}" width="${BOX_W}" height="${BOX_H}" rx="8"/><rect class="bar" x="${p.x}" y="${p.y + 8}" width="4" height="${BOX_H - 16}" rx="2"/><text class="name">${text}</text>${brief ? '<text class="brief-desc"></text>' : ''}<text class="meta" x="${p.x + 12}" y="${p.y + BOX_H - 10}">${meta}</text>${brief ? `<title>${esc(summary)}</title>` : ''}</a>`;
     })
     .join('');
 
@@ -287,9 +320,79 @@ export function renderGraphSvg(nodes: GraphNode[]): string {
     })
     .join('');
   const edgeHover = keys.map((k) => `.dag:has(.eg.${k}:hover) .lbl.lt.${k}{opacity:1}`).join('');
-  const hover = nodeHover + edgeHover;
+  const hover = brief ? (nodeHover + edgeHover).replaceAll('.dag:has','#brief-task-flow .dag:has').replace(/(\.n-[\w-]+):hover/g,'$1:is(:hover,:focus-visible)') : nodeHover + nodeHover.replaceAll(':hover',':focus-visible') + edgeHover;
 
-  return `<div class="dag-wrap"><style>${hover}</style><svg class="dag" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="工作分批流程圖">
-<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8c959f"/></marker></defs>
+  return `<div class="dag-wrap${brief?' brief-flow':''}"${brief?' id="brief-task-flow"':''}><style>${hover}</style><svg class="dag" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="${brief?'group':'img'}" aria-label="工作分批流程圖">
+<defs><marker id="${marker}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8c959f"/></marker></defs>
 ${headers}<g class="edges">${edges.join('')}</g><g class="nodes">${boxes}</g><g class="labels">${labels.join('')}</g></svg></div>`;
+}
+
+/** Stack stage columns when the overview is narrower than the unscaled diagram. */
+export function bindOverviewGraph(): void {
+  const svg = document.querySelector<SVGSVGElement>('#overview svg.dag');
+  if (!svg || !('ResizeObserver' in window)) return;
+  const normalWidth = svg.viewBox.baseVal.width;
+  const original = svg.cloneNode(true) as SVGSVGElement;
+  const frame = svg.parentElement!;
+  let previous = normalWidth;
+  new ResizeObserver(entries => {
+    const width = Math.min(normalWidth, Math.floor(entries[0].contentRect.width));
+    if (!width || width === previous) return;
+    previous = width;
+    const focused = svg.contains(document.activeElement) ? document.activeElement?.getAttribute('href') : null;
+    const graph = original.cloneNode(true) as SVGSVGElement;
+    if (width < normalWidth) {
+      const nodes = Array.from(graph.querySelectorAll<SVGAElement>('a.n'));
+      const right = (nodes[0]?.querySelector('rect')?.width.baseVal.value ?? 196) + 8;
+      const gutter = Math.max(60, width - right);
+      const chars = Math.max(3, Math.floor((gutter - 12) / 14));
+      const edges = Array.from(graph.querySelectorAll<SVGGElement>('.eg'));
+      const labels = Array.from(graph.querySelectorAll<SVGTextElement>('.lbl'));
+      const rows = Math.max(1,...labels.map(e=>Math.ceil(Array.from(e.textContent ?? '').length / chars)));
+      const gap = Math.max(14,rows*16-50);
+      const positions = new Map<string,number>();
+      let top = 0;
+      for (const heading of graph.querySelectorAll<SVGTextElement>('.stage')) {
+        const x = Number(heading.getAttribute('x'));
+        const column = nodes.filter(n=>Number(n.querySelector('rect')?.getAttribute('x')) === x);
+        column.sort((a,b)=>Number(a.querySelector('rect')!.getAttribute('y'))-Number(b.querySelector('rect')!.getAttribute('y')));
+        heading.setAttribute('x','8');
+        heading.setAttribute('y',String(top+20));
+        top+=40;
+        for (const node of column) {
+          const rect=node.querySelector('rect')!;
+          node.setAttribute('transform','translate('+(8-x)+' '+(top-Number(rect.getAttribute('y')))+')');
+          positions.set(node.getAttribute('href')!.slice(1),top+30);
+          top+=60+gap;
+        }
+      }
+      const y = (el:SVGElement,key:string) => positions.get([...el.classList].find(v=>v.startsWith(key))!.slice(key.length))!;
+      edges.forEach((edge,i)=>{
+        const a=y(edge,'from-'),b=y(edge,'to-');
+        const rail=right+22+i*(gutter-28)/Math.max(1,edges.length-1);
+        const path='M'+right+','+a+' C'+rail+','+a+' '+rail+','+b+' '+(right+6)+','+b;
+        for (const line of edge.querySelectorAll('path')) line.setAttribute('d',path);
+      });
+      for (const label of labels) {
+        const content=Array.from(label.textContent ?? '');
+        label.setAttribute('text-anchor','start');
+        label.setAttribute('x',String(right+6));
+        label.setAttribute('y',String(y(label,label.classList.contains('lt')?'to-':'from-')-6));
+        label.replaceChildren();
+        for(let i=0;i<content.length;i+=chars){
+          const part=document.createElementNS('http://www.w3.org/2000/svg','tspan');
+          part.setAttribute('x',String(right+6));
+          part.setAttribute('dy',i?'16':'0');
+          part.textContent=content.slice(i,i+chars).join('');
+          label.append(part);
+        }
+      }
+      graph.setAttribute('width',String(right+gutter));
+      graph.setAttribute('height',String(top+24));
+      graph.setAttribute('viewBox','0 0 '+(right+gutter)+' '+(top+24));
+    }
+    for (const key of ['viewBox','width','height']) svg.setAttribute(key,graph.getAttribute(key)!);
+    svg.replaceChildren(...graph.childNodes);
+    if(focused)Array.from(svg.querySelectorAll<SVGAElement>('a.n')).find(a=>a.getAttribute('href')===focused)?.focus({preventScroll:true});
+  }).observe(frame);
 }

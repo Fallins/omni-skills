@@ -1,0 +1,483 @@
+/* Scoped to the management review prototype; shared pages keep their reader styles. */
+#development-plan .brief {
+  --panel-edge: calc(var(--s3) + var(--s1));
+  --tint: color-mix(in srgb, var(--ask) 6%, var(--paper));
+  --wash: color-mix(in srgb, var(--ink) 93%, var(--muted));
+  --route: color-mix(in srgb, var(--muted) 40%, var(--line));
+  color: var(--ink);
+  container-type: inline-size;
+}
+#development-plan .brief :is(p, h2, h3, h4, ol, figure) {
+  margin: 0;
+}
+#development-plan .brief :is(h2, h3, h4) {
+  padding: 0;
+  border: 0;
+  letter-spacing: normal;
+}
+#development-plan .brief h2 {
+  font-size: var(--page);
+  font-weight: var(--bold);
+  line-height: 1.35;
+}
+#development-plan .brief h3 {
+  font-size: var(--section);
+  line-height: 1.45;
+  font-weight: var(--bold);
+}
+#development-plan .brief h4 {
+  font-size: var(--group);
+  font-weight: var(--medium);
+  line-height: 1.55;
+}
+#development-plan .brief p {
+  font-size: var(--body);
+  line-height: var(--leading);
+}
+#development-plan .brief a[href] {
+  text-underline-offset: 0.2em;
+}
+#development-plan .brief-cover {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.96fr);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--panel-edge);
+  overflow: hidden;
+  background: var(--paper);
+}
+#development-plan .cover-copy {
+  padding: var(--s8);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+}
+#development-plan .brief-cover h2 {
+  margin: var(--s3) 0 var(--s2);
+}
+#development-plan .brief-purpose {
+  max-inline-size: 29em;
+  color: var(--muted);
+}
+#development-plan .cover-compare {
+  background: var(--wash);
+  color: var(--paper);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--s6) minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s6) var(--s8);
+  min-width: 0;
+}
+#development-plan .cover-compare .shot {
+  display: flex;
+  flex-direction: column;
+  text-align: start;
+  align-items: stretch;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--paper);
+  border-radius: var(--s1);
+  overflow: visible;
+  cursor: zoom-in;
+}
+#development-plan .cover-compare .shot .dev {
+  display: block;
+  position: static;
+  align-self: flex-start;
+  color: var(--paper);
+  background: transparent;
+  padding: 0;
+  margin: 0 0 var(--s2);
+  font: var(--medium) var(--small)/1.6 system-ui;
+}
+#development-plan .cover-compare .shot img {
+  width: 100%;
+  height: clamp(10rem, 21cqw, 15rem);
+  max-width: none;
+  flex: none;
+  object-fit: cover;
+  object-position: top;
+  display: block;
+  border-radius: var(--s2);
+  border: var(--hairline) solid color-mix(in srgb, var(--paper) 25%, transparent);
+  box-sizing: border-box;
+}
+#development-plan .compare-arrow {
+  align-self: center;
+  text-align: center;
+  font-size: var(--section);
+  color: var(--paper);
+}
+#development-plan .cover-compare figcaption {
+  grid-column: 1/-1;
+  margin: var(--s1) 0 0;
+  padding: 0;
+  font-size: var(--small);
+  line-height: 1.55;
+  color: color-mix(in srgb, var(--paper) 82%, var(--muted));
+}
+#development-plan .brief-band {
+  margin-block-start: var(--s8);
+  padding: 0;
+  max-width: none;
+}
+#development-plan .brief-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+  margin-block-end: var(--s3);
+}
+#development-plan .brief-heading span,
+#development-plan .brief-heading a,
+#development-plan .brief-foot,
+#development-plan .brief-inline,
+#development-plan .brief-sources,
+#development-plan .ticket-composition > a {
+  font-size: var(--small);
+}
+#development-plan .brief-heading span,
+#development-plan .brief-intro,
+#development-plan .brief-foot,
+#development-plan .brief-sources {
+  color: var(--muted);
+}
+#development-plan .brief .brief-intro {
+  max-width: 54em;
+  margin-block-end: var(--s4);
+}
+#development-plan .brief-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+}
+#development-plan .brief-foot {
+  padding-block-start: var(--s2);
+  line-height: 1.7;
+}
+#development-plan .brief-foot a {
+  display: inline-block;
+  margin-inline-start: var(--s2);
+}
+#development-plan .brief-split,
+#development-plan .decision-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4);
+}
+#development-plan .role-list > div {
+  display: grid;
+  grid-template-columns: minmax(6em, 0.34fr) minmax(0, 1fr);
+  gap: var(--s3);
+  padding-block: var(--s3);
+  border-block-start: var(--hairline) solid var(--line);
+}
+#development-plan .role-list > div {
+  grid-template-columns: 6.5em minmax(0, 1fr);
+}
+#development-plan .ticket-composition {
+  padding: var(--s4) var(--s6);
+  border-radius: var(--panel-edge);
+  background: var(--soft);
+}
+#development-plan .ticket-composition p {
+  margin-block: var(--s1);
+}
+#development-plan .ticket-composition b {
+  font-weight: var(--medium);
+  margin-inline-end: var(--s2);
+}
+#development-plan .ticket-composition a {
+  display: inline-block;
+  margin-block-start: var(--s2);
+}
+#development-plan .brief-sources {
+  border-block-start: var(--hairline) solid var(--line);
+  margin-block-start: var(--s8);
+  padding-block: var(--s3);
+}
+#development-plan .brief-sources > span {
+  margin-inline-end: var(--s2);
+}
+@container (max-width:740px) {
+  #development-plan .brief-cover {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
+  }
+  #development-plan .cover-copy,
+  #development-plan .cover-compare {
+    padding: var(--s4);
+  }
+  #development-plan .brief-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width:570px) {
+  #development-plan .brief-cover,
+  #development-plan .decision-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #development-plan .cover-compare {
+    grid-template-columns: minmax(0, 1fr) var(--s4) minmax(0, 1fr);
+    gap: var(--s2);
+    padding: var(--s4);
+  }
+  #development-plan .cover-compare .shot img {
+    height: 9.5rem;
+  }
+  #development-plan .brief-band {
+    margin-block-start: var(--s6);
+  }
+  #development-plan .brief-heading {
+    align-items: flex-start;
+  }
+  #development-plan .role-list > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s1);
+  }
+  #development-plan .ticket-composition {
+    padding: var(--s4);
+  }
+}
+@media (max-width: 650px) {
+}
+@media print {
+  #development-plan .brief-cover,
+  #development-plan .brief-split {
+    break-inside: avoid;
+  }
+}
+#development-plan .brief-cover.copy-only {
+  grid-template-columns: 1fr;
+  background: var(--soft);
+}
+#development-plan .brief-cover.copy-only .brief-purpose {
+  max-inline-size: 46em;
+}
+#development-plan .cover-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+  padding-block-start: var(--s4);
+  margin-block-start: var(--s4);
+  border-block-start: var(--hairline) solid var(--line);
+  font-size: var(--small);
+  font-weight: var(--medium);
+}
+#development-plan .cover-facts span + span {
+  border-inline-start: var(--hairline) solid var(--line);
+  padding-inline-start: var(--s3);
+}
+#development-plan .brief .cover-scope {
+  font-size: var(--small);
+  margin-block-start: var(--s2);
+  color: var(--muted);
+}
+#development-plan .mile-list {
+  list-style: none;
+  padding: 0;
+  border-block: var(--hairline) solid var(--line);
+}
+#development-plan .mile-row {
+  position: relative;
+  display: grid;
+  align-items: start;
+  grid-template-columns: 2.9em minmax(0, 0.85fr) minmax(0, 1.15fr) 4.6em;
+  gap: var(--s3);
+  padding: var(--s4) 0;
+  margin: 0;
+}
+#development-plan .mile-row + .mile-row,
+#development-plan .kick-demo + .kick-demo {
+  border-block-start: var(--hairline) solid var(--line);
+}
+#development-plan .mile-id {
+  position: relative;
+  z-index: 1;
+  background: var(--ink);
+  color: var(--paper);
+  text-align: center;
+  border-radius: var(--s1);
+  padding: var(--s1);
+  font:
+    var(--medium) var(--small)/1.4 ui-monospace,
+    monospace;
+  align-self: start;
+}
+#development-plan .mile-row:not(:last-child):before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 1.45em;
+  inset-block: var(--s4) calc(0px - var(--s4));
+  border-inline-start: var(--hairline) solid var(--line);
+}
+#development-plan .mile-name p,
+#development-plan .mile-done > span,
+#development-plan .mile-done small,
+#development-plan .demo-when,
+#development-plan .demo-covers,
+#development-plan .ticket-composition .support-list {
+  display: block;
+  font-size: var(--small);
+  color: var(--muted);
+}
+#development-plan .mile-done small,
+#development-plan .mile-scope {
+  display: block;
+  color: var(--muted);
+  font-size: var(--small);
+  margin-block-start: var(--s1);
+}
+#development-plan .mile-done > span {
+  font-weight: var(--medium);
+}
+#development-plan .mile-demo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  justify-content: flex-end;
+}
+#development-plan .mile-demo span {
+  display: inline-block;
+  font-size: var(--small);
+  font-weight: var(--medium);
+  padding: 0 var(--s2);
+  background: var(--soft);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--s1);
+}
+#development-plan .kick-demo {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: var(--s4);
+  padding: var(--s4) var(--s6);
+  border-radius: var(--s2);
+  background: var(--soft);
+}
+#development-plan .demo-id {
+  font-size: var(--group);
+  font-weight: var(--medium);
+}
+#development-plan .demo-covers {
+  margin: var(--s1) 0 var(--s2);
+}
+#development-plan .work-lookup {
+  background: transparent;
+  border: 0;
+  margin: var(--s2) 0 0;
+  padding: 0;
+}
+#development-plan .work-lookup summary {
+  display: list-item;
+  width: fit-content;
+  padding: var(--s1) 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-size: var(--small);
+  font-weight: var(--medium);
+  color: var(--muted);
+}
+#development-plan .work-lookup ul {
+  margin: var(--s1) 0 0;
+  padding: var(--s2) var(--s4) var(--s2) var(--s6);
+  background: var(--soft);
+  border-inline-start: var(--stripe) solid var(--line);
+  font-size: var(--small);
+}
+#development-plan .jira-meter {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: var(--s2);
+  margin: var(--s3) 0;
+  border: 0;
+  border-radius: var(--s1);
+  background: var(--line);
+  overflow: hidden;
+}
+#development-plan .jira-meter::-webkit-meter-bar {
+  background: var(--line);
+  border: 0;
+  border-radius: 0;
+}
+#development-plan .jira-meter::-webkit-meter-optimum-value,
+#development-plan .jira-meter::-moz-meter-bar {
+  background: var(--muted);
+}
+@container (max-width:640px) {
+  #development-plan .mile-row {
+    grid-template-columns: 2.6em minmax(0, 1fr) auto;
+    gap: var(--s1) var(--s3);
+  }
+  #development-plan .mile-done {
+    grid-row: 2;
+    grid-column: 2/-1;
+  }
+  #development-plan .mile-demo {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  #development-plan .mile-row:not(:last-child):before {
+    inset-inline-start: 1.3em;
+  }
+  #development-plan .kick-demo {
+    grid-template-columns: 1fr;
+    gap: var(--s1);
+    padding: var(--s4);
+  }
+}
+
+#development-plan .demo-audience {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  margin: var(--s2) 0;
+  color: var(--ink);
+  font-size: var(--small);
+}
+#development-plan .demo-audience b {
+  font-weight: var(--medium);
+  padding: 0 var(--s2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--s1);
+  background: var(--paper);
+}
+/* The overview owns the diagram's appearance. Only its available canvas differs here. */
+#development-plan .brief-heading-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+}
+#development-plan .brief-flow {
+  overflow: visible;
+  margin-block-start: var(--s4);
+}
+#development-plan .brief-flow .dag {
+  width: 100%;
+}
+#development-plan .brief-flow .brief-desc {
+  font-size: calc(var(--small) - 1px);
+  fill: var(--muted);
+  font-weight: var(--normal);
+}
+#development-plan .brief-flow .e {
+  marker-end: url(#brief-flow-arrow);
+}
+#development-plan dialog[id^='brief-note-'] p {
+  margin-block: var(--s3);
+}
+#development-plan .brief-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+}

@@ -44,6 +44,7 @@ description: 為程式變更建立可執行、可驗證的計畫；同一技能�
 
 - 簡化版：寫 Markdown，交付前執行 `node scripts/lint-plan.ts --mode simple <計畫檔>`，有 error 就修到通過。
 - 完整版：只寫 `<單號>-plan.json`（欄位見 `scripts/plan-schema.ts`）。在計畫所在資料夾直接做。用到的設計稿先用 `node scripts/plan.ts image add <json> --file … --screen … --device … --origin … --version …` 登記，已登記的直接沿用，要改才加 `--replace <理由>`；`coverage.sources` 列原始資料，依據用「」引原文。執行 `node scripts/plan.ts validate <json>` 修到沒有 error，再執行 `node scripts/plan.ts render <json> [--pdf]` 產出 Markdown、分頁 HTML 與 PDF。warnings 逐條評估後在回報說明。不要手改產出檔；要改就改 JSON 後重跑。
+- 改動完整版呈現前，先讀[計劃書呈現準則](references/reading-guideline.md)。render 會自動執行靜態 ui-check，交付前執行 `node scripts/plan.ts ui-check <html> --browser`，確認輸出為空陣列。
 - 完整版的共用規格（`po`）：只有前端 PO 帶 Web 與 App 一起開發、要寫兩端共用的資料、規則與流程時才填，由呼叫端（例如 PO 計劃書流程）決定；寫法見 [plan-format 的共用規格](references/plan-format.md#共用規格選填-po)。檢查與產出指令不變。
 
 ## 計畫交付後的下一步

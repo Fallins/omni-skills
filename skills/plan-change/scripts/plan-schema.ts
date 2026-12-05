@@ -2,23 +2,54 @@
  * 完整版計畫的結構（plan.json）與檢查。模型只填這份結構；字數、代號、關聯、路徑、圖片都由這裡把關。
  * 同一份 plan.json 換模型重跑，檢查結果一樣。規則說明見 ../references/plan-format.md。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
+import { isPlanRelativeFile, loadManifest, planJsonPath } from './plan-files.ts';
+export { isPlanRelativeFile } from './plan-files.ts';
 import { ABS_PATH_RE, LIMITS, displayWidth, idsIn, length } from './lint-plan.ts';
 import type { Dependency } from './plan-graph.ts';
 import { findCycles, isHard } from './plan-graph.ts';
 import type { PoSection, Port } from './plan-po.ts';
-import { checkPo } from './plan-po.ts';
+import { checkPo, PORTS } from './plan-po.ts';
 
 /** 狀態標記：定案、建議、待確認。 */
 export const MARKS = ['done', 'suggest', 'open'] as const;
 export type Mark = (typeof MARKS)[number];
 
-/** 正文一項。text 可用 `code`、**粗體**、[文字](連結)。 */
+/** 依據鏈的一步：哪份文件、哪一節、節裡的原句（逐字，可用「…」接起同一節的前後片段）。 */
+export interface TraceStep {
+  /** coverage.sources 或 coverage.linked 裡的檔名 */
+  doc: string;
+  /** 標題路徑，照 plan-coverage.ts 的 extractHeadings 產生的寫 */
+  heading: string;
+  quote: string;
+}
+
+/**
+ * 依據鏈：第一步在 coverage.sources（主要規格），之後每一步都是上一步那一節連過去的文件（coverage.linked）。
+ * 例如：主規格「聊天室」這節的原句 → 它連到的子規格「聊天室 › 記憶狀態」裡的「例子 2」。
+ */
+export type Trace = TraceStep[];
+
+/** 正文一項。text 可用 `code`、**粗體**、[文字](連結)。trace 是這一項的依據鏈（選填，可多條）。 */
 export interface Item {
   text: string;
   mark?: Mark;
+  /** 手寫工作重點所摘要的規則。 */
+  rules?: string[];
   children?: Item[];
+  trace?: Trace[];
+}
+
+/** 範圍表的一列：一個區域現在怎樣、這張單改成怎樣。skip 是這張單不做的項目。 */
+export interface ScopeRow {
+  area: string;
+  now: string;
+  change: string;
+  skip?: boolean;
+  /** 依據鏈；沒有原文依據時改寫 inferred（為什麼這樣判斷），兩者至少一個 */
+  trace?: Trace[];
+  inferred?: string;
 }
 
 export type Block =
@@ -78,7 +109,12 @@ export interface Question {
   canDoNow: string;
 }
 
+export interface ResourceAbsence { reason: string; source: string; quote: string }
+export interface WorkApiUse { id: string; use: string; fields: string[] }
+export interface WorkResourceReview { translations: string[] | ResourceAbsence; apis: WorkApiUse[] | ResourceAbsence }
+
 export interface Work {
+  resourceReview?: WorkResourceReview;
   id: string;
   name: string;
   stars: 1 | 2 | 3 | 4 | 5;
@@ -105,6 +141,87 @@ export interface Work {
   sources: Source[];
   /** 有 PO 篇幅時必填：這張卡做在哪一端 */
   ports?: Port[];
+  /** 有 PO 篇幅時必填：這張卡要做的畫面（po.screens 的代號）；工作卡會帶出這些畫面的資料、API、注意事項與測試情境 */
+  screens?: string[];
+  designs?: DesignBinding[];
+}
+
+export interface DesignBinding {
+  screen: string;
+  state: string;
+  node: string;
+}
+
+export type RuleDisplay = {text:string} | {link:{label:string; href?:string; doc?:string; heading?:string; status?:string}};
+export interface SpecRule {
+  id: string;
+  doc: string;
+  heading: string;
+  parent?: string;
+  text: string;
+  hash: string;
+  /** 展示字串與小標路徑。原文、雜湊與母子規則維持獨立。 */
+  displayText?: string;
+  display?: RuleDisplay[];
+  groups?: { key: string; title: string }[];
+  /** 該條原文明確附上的本機圖片。 */
+  media?: { src: string; label: string }[];
+}
+
+export interface Evidence {
+  repo: string;
+  commit: string;
+  file: string;
+  symbol: string;
+  lines?: [number, number];
+  port: Port;
+}
+
+const LEDGER_STATUSES = ['add', 'change', 'remove', 'same', 'visual', 'other-port', 'question', 'info'] as const;
+export interface LedgerEntry {
+  rule: string;
+  covers?: 'children';
+  status: (typeof LEDGER_STATUSES)[number];
+  kind?: 'logic' | 'content';
+  now?: { text: string; evidence: Evidence[] };
+  change?: string;
+  pseudo?: string;
+  works?: string[];
+  keep?: boolean;
+  design?: string[];
+  port?: Port;
+  question?: string;
+  note?: string;
+  references?: { doc: string; heading: string; rules: string[]; why: string }[];
+}
+
+type DesignImage = { id?: string; file?: string; screen?: string; origin?: string; source?: string };
+export interface DesignNode { url: string; fileKey: string; nodeId: string }
+
+/** 圖檔代號、路徑或畫面名稱，必須明確對到一個 Figma 節點。 */
+export function resolveDesignNode(value: string, manifest: readonly DesignImage[] = []): DesignNode | undefined {
+  const nodeFromUrl = (source?: string): DesignNode | undefined => {
+    if (!source || !URL.canParse(source)) return;
+    const url = new URL(source);
+    if (url.protocol !== 'https:' || !['www.figma.com', 'figma.com'].includes(url.hostname) || url.port || url.username || url.password) return;
+    const [, kind, main, segment, branch] = url.pathname.split('/');
+    const key = segment === 'branch' ? branch : main;
+    const nodeId = url.searchParams.get('node-id');
+    if (!['design', 'file', 'proto'].includes(kind) || !/^[a-zA-Z0-9]+$/.test(main ?? '') || !/^[a-zA-Z0-9]+$/.test(key ?? '')) return;
+    if (!nodeId || !/^I?\d+[:-]\d+(?:;I?\d+[:-]\d+)*$/.test(nodeId)) return;
+    const id = nodeId.replaceAll(':', '-');
+    const path = '/' + kind + '/' + main + (segment === 'branch' ? '/branch/' + branch : '');
+    const link = new URL(path, 'https://www.figma.com');
+    link.searchParams.set('node-id', id);
+    const version = url.searchParams.get('version-id');
+    if (version && /^\d+$/.test(version)) link.searchParams.set('version-id', version);
+    return { url: link.href, fileKey: key, nodeId: id };
+  };
+  if (typeof value !== 'string' || !value.trim()) return;
+  if (/^https?:/i.test(value)) return nodeFromUrl(value);
+  const matches = manifest.filter((m) => m?.origin === 'figma' && [m.id, m.file, m.screen].includes(value));
+  const nodes = matches.map((m) => nodeFromUrl(m.source));
+  if (nodes.length && nodes.every((n) => n && n.fileKey === nodes[0]?.fileKey && n.nodeId === nodes[0]?.nodeId)) return nodes[0];
 }
 
 export interface Section {
@@ -140,8 +257,27 @@ export interface Api {
   spec?: string;
 }
 
+export interface CoverageSection {
+  /** coverage.sources 裡的檔案 */
+  source: string;
+  /** 標題路徑，照 plan-coverage.ts 的 extractHeadings 產生的寫 */
+  heading: string;
+  /** 對到的代號：工作卡、需求、待確認、API、PO 條目，或 scope、premises、ports */
+  refs: string[];
+  /** 不放進計畫的理由（refs 是空的時候必填） */
+  omit?: string;
+}
+
+export interface ReviewSnapshot { rule: SpecRule; conclusion?: LedgerEntry; workNames?:Record<string,string> }
+export interface RuleUpdate { id:string; kind:'added'|'changed'|'removed'; before?:ReviewSnapshot; after?:ReviewSnapshot; reviewedAt?:string }
+export interface RuleUpdates { versions:{doc:string;title:string;before?:number;after?:number}[]; changes:RuleUpdate[] }
+
 export interface Plan {
+  /** Render projection loaded from the source review record. */
+  ruleUpdates?: RuleUpdates;
   schemaVersion: 1;
+  imageManifest?: string;
+  apiSnapshots?: string;
   ticket: string;
   title: string;
   status: string;
@@ -149,10 +285,12 @@ export interface Plan {
   guide?: Source;
   crossTeamDraft?: Source;
   questions: Question[];
-  scope: { doing: Item[]; notDoing: Item[]; rationale: Item[]; sources: Source[] };
+  /** rows 是範圍表（現在 → 改成 → 依據）；有 rows 時 doing 可以是空的 */
+  scope: { doing: Item[]; notDoing: Item[]; rationale: Item[]; sources: Source[]; rows?: ScopeRow[] };
   settled: { items: Item[]; sources: Source[] };
   criticalPath: Item[];
   works: Work[];
+  ledger?: LedgerEntry[];
   shared: Section[];
   deploy?: Section;
   baseline: { items: Item[]; sources: Source[] };
@@ -163,9 +301,46 @@ export interface Plan {
    * 涵蓋檢查：sources 是計畫旁的原始資料（例如上一版計畫、規格摘錄）。
    * 裡面可逐字核對的片段都要出現在計畫裡，沒放的在 omissions 寫理由。改版或轉換既有計畫時必填。
    */
-  coverage?: { sources: string[]; omissions: { item: string; reason: string }[] };
+  coverage?: {
+    updates?: string;
+    sources: string[];
+    omissions: { item: string; reason: string }[];
+    /** 分批審閱的完整章節路徑。省略時核對完整規則檔。 */
+    reviewHeadings?: { doc: string; heading: string }[];
+    /** 此版完整拆條檔，以計畫所在目錄為準。 */
+    rules?: string;
+    /**
+     * 章節對照（選填；填了就要完整）：原始資料的每個標題對到計畫裡的哪些代號，或寫 omit 說明為什麼不放。
+     * heading 是標題路徑，例如「PC › 三方遊戲頁 › 推薦」；腳本從原始資料取標題，HTML 依此產出「規格對照」頁。
+     */
+    sections?: CoverageSection[];
+    /** 引用文件：原始資料連過去、由工具抓下來的檔（計畫旁相對路徑）；依據鏈第二步之後用 */
+    linked?: string[];
+    /** 文件索引（工具產生的 JSON，見 DocIndex）：各文件的標題、網址、章節錨點、章節裡連到哪些文件 */
+    index?: string;
+    /** 不沿著連結展開的理由：原始資料某一節連到某份文件（target 是檔名；沒抓下來的寫網址） */
+    follows?: { doc: string; heading: string; target: string; reason: string }[];
+  };
   /** PO 篇幅（選填）：跨端共用規格，見 plan-po.ts */
   po?: PoSection;
+}
+
+/** coverage.index 的內容：檔名 → 文件資訊。由抓規格的工具產生，模型不改。 */
+export interface DocIndex {
+  docs: Record<
+    string,
+    {
+      title: string;
+      url?: string;
+      version?: number;
+      /** 0 是主要規格，1 是主要規格直接連到的文件，以此類推 */
+      depth: number;
+      /** 章節錨點：標題路徑 → 原文網址上的錨點 */
+      headings: { path: string; anchor?: string }[];
+      /** 章節裡的連結：在哪一節、連結文字、連到的檔（有抓下來才有）與原網址 */
+      links: { heading: string; text: string; target?: string; url?: string }[];
+    }
+  >;
 }
 
 /** 各欄位字數上限（字元，連結目標不算）。超過就改寫，不是調高上限。 */
@@ -191,6 +366,8 @@ export const FIELD_LIMITS = {
   heading: 40,
   depNote: 16,
   basis: 100,
+  area: 20,
+  quote: 200,
 } as const;
 
 export const COUNTS = { keyPoints: [1, 6], acceptance: [1, 10], children: [0, 8] } as const;
@@ -208,6 +385,106 @@ export interface PlanIssue {
   subject?: string;
 }
 
+const hasText = (s: unknown): s is string => typeof s === 'string' && s.trim().length > 0;
+export const isRuleImage = (src: unknown): src is string =>
+  isPlanRelativeFile(src) && !/[%?#]/.test(src) && !src.split('/').some(part => part.startsWith('.')) && /\.(png|jpe?g|gif|webp)$/i.test(src);
+
+function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): PlanIssue[] {
+  const errors: PlanIssue[] = [];
+  const fail = (path: string, message: string) => { errors.push({ path, message }); };
+  const workIds = new Set((plan.works ?? []).map((w) => w.id));
+  const questionIds = new Set((plan.questions ?? []).map((q) => q.id));
+  const logicIds = new Set(plan.po?.logic?.map((l) => l.id));
+  const requiredText = (path: string, value: unknown) => {
+    if (!hasText(value)) fail(path, '要填非空字串');
+    else if (ABS_PATH_RE.test(value)) fail(path, '不能含本機絕對路徑');
+  };
+  const list = (path: string, value: unknown, required: boolean): string[] => {
+    if (value === undefined && !required) return [];
+    if (!Array.isArray(value) || (required && !value.length) || !value.every(hasText)) {
+      fail(path, required ? '至少要填一項' : '要是字串陣列');
+      return [];
+    }
+    if (new Set(value).size !== value.length) fail(path, '項目重複');
+    return value;
+  };
+  if (!Array.isArray(plan.ledger)) return [{ path: 'ledger', message: '規則帳要是陣列' }];
+  for (const [i, entry] of plan.ledger.entries()) {
+    const at = 'ledger[' + i + ']';
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { fail(at, '要是規則結論'); continue; }
+    requiredText(at + '.rule', entry.rule);
+    if (!LEDGER_STATUSES.includes(entry.status)) fail(at + '.status', '未知的規則結論');
+    if (entry.covers !== undefined && entry.covers !== 'children') fail(at + '.covers', '只能填 children');
+    if (entry.kind !== undefined && entry.kind !== 'logic' && entry.kind !== 'content') fail(at + '.kind', '只能填 logic 或 content');
+    if (entry.keep !== undefined && (typeof entry.keep !== 'boolean' || entry.status !== 'same')) fail(at + '.keep', 'same 才能用布林值標記保留');
+    const edit = entry.status === 'add' || entry.status === 'change';
+    if (edit || entry.change !== undefined) requiredText(at + '.change', entry.change);
+    if ((edit && entry.kind !== 'content') || entry.pseudo !== undefined) requiredText(at + '.pseudo', entry.pseudo);
+    if (entry.pseudo !== undefined && !edit) fail(at + '.pseudo', '只有調整與新增的規則可以列虛擬碼');
+    if (hasText(entry.pseudo) && /^L\d+$/.test(entry.pseudo) && !logicIds.has(entry.pseudo)) fail(at + '.pseudo', '找不到對應的邏輯 ' + entry.pseudo);
+    for (const id of list(at + '.works', entry.works, edit || ['remove', 'visual'].includes(entry.status) || entry.keep === true)) {
+      if (!workIds.has(id)) fail(at + '.works', '找不到工作卡 ' + id);
+    }
+    if (entry.status === 'other-port' || entry.port !== undefined) {
+      if (!entry.port || !PORTS.includes(entry.port)) fail(at + '.port', '要填有效的端');
+    }
+    if (entry.status === 'question' || entry.question !== undefined) {
+      if (!entry.question || !questionIds.has(entry.question)) fail(at + '.question', '要填已列入決策頁的問題代號');
+    }
+    if (entry.status === 'info' || entry.note !== undefined) requiredText(at + '.note', entry.note);
+    for (const ref of list(at + '.design', entry.design, entry.status === 'visual')) {
+      if (!resolveDesignNode(ref, manifest)) fail(at + '.design', '找不到可核對的 Figma 節點：' + ref);
+    }
+    if (entry.references !== undefined) {
+      if (!Array.isArray(entry.references)) fail(at + '.references', '引用要是文件與標題的陣列');
+      else entry.references.forEach((ref, j) => {
+        if (!isPlanRelativeFile(ref?.doc) || !hasText(ref.heading)) fail(at + '.references[' + j + ']', '要填計畫旁的文件與標題路徑');
+        const path = at + '.references[' + j + ']';
+        if (!Array.isArray(ref?.rules) || !ref.rules.length || ref.rules.some(id => !hasText(id)) || new Set(ref.rules).size !== ref.rules.length)
+          fail(path + '.rules', '補上支持結論的原句規則編號，至少一條且不能重複');
+        if (!hasText(ref?.why) || [...ref.why].length > 60) fail(path + '.why', '用 60 字以內說明引用如何影響本條結論');
+      });
+    }
+    if (['change', 'remove', 'same'].includes(entry.status) || entry.now !== undefined) {
+      requiredText(at + '.now.text', entry.now?.text);
+      const evidence = entry.now?.evidence;
+      if (!Array.isArray(evidence) || !evidence.length) fail(at + '.now.evidence', '至少一筆現況的程式證據');
+      else evidence.forEach((e, j) => {
+        const p = at + '.now.evidence[' + j + ']';
+        if (!hasText(e?.repo) || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(e.repo)) fail(p + '.repo', '要填公開時可用的 repo 名稱');
+        if (!hasText(e?.commit) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(e.commit)) fail(p + '.commit', '要填完整 commit SHA');
+        if (!isPlanRelativeFile(e?.file)) fail(p + '.file', '要填 repo 內安全的相對路徑');
+        requiredText(p + '.symbol', e?.symbol);
+        if (!PORTS.includes(e?.port)) fail(p + '.port', '要填證據所在的端');
+        if (e?.lines !== undefined && (!Array.isArray(e.lines) || e.lines.length !== 2 ||
+            !e.lines.every((n) => Number.isSafeInteger(n) && n >= 1) || e.lines[0] > e.lines[1])) fail(p + '.lines', '要填起訖行號，由 1 開始');
+      });
+    }
+  }
+  for (const [i, w] of (plan.works ?? []).entries()) {
+    const at = 'works[' + i + '].designs';
+    if (w.designs !== undefined && !Array.isArray(w.designs)) { fail(at, '要是畫面、狀態與節點的陣列'); continue; }
+    const screens = new Set(Array.isArray(w.screens) ? w.screens : []);
+    const covered = new Map<string, Set<string>>();
+    for (const [j, binding] of (w.designs ?? []).entries()) {
+      const p = at + '[' + j + ']';
+      if (!screens.has(binding?.screen)) fail(p + '.screen', '這張卡沒有此畫面');
+      if (!hasText(binding?.state)) fail(p + '.state', '要填畫面狀態');
+      if (!resolveDesignNode(binding?.node, manifest)) { fail(p + '.node', '要填可核對的 Figma 節點'); continue; }
+      const states = covered.get(binding.screen) ?? new Set<string>();
+      states.add(binding.state);
+      covered.set(binding.screen, states);
+    }
+    for (const screen of screens) {
+      const coveredStates = covered.get(screen);
+      if (!coveredStates?.size) { fail(at, '畫面 ' + screen + ' 沒有設計稿節點'); continue; }
+      const states = plan.po?.screens?.find((s) => s.id === screen)?.states ?? [];
+      for (const state of states) if (!coveredStates.has(state)) fail(at, '畫面 ' + screen + ' 的 ' + state + ' 缺設計稿節點');
+    }
+  }
+  return errors;
+}
+
 /** 依據裡的引文：「」框起來、去掉空白後至少 4 個字的片段。 */
 export function quotesIn(text: string): string[] {
   return [...text.matchAll(/「([^」]+)」/g)].map((m) => m[1]).filter((q) => [...q.replace(/\s/g, '')].length >= 4);
@@ -216,6 +493,18 @@ export function quotesIn(text: string): string[] {
 export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   const issues: PlanIssue[] = [];
   const fail = (path: string, message: string) => issues.push({ path, message });
+
+  function checkPunctuation(value: unknown, path: string): void {
+    if (typeof value === 'string') {
+      const match = value.match(/[。，、；：！？]{2,}/u);
+      if (match) fail(path, '相鄰的全形標點「' + match[0] + '」');
+    } else if (Array.isArray(value)) {
+      value.forEach((child, i) => checkPunctuation(child, path + '[' + i + ']'));
+    } else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) checkPunctuation(child, path ? path + '.' + key : key);
+    }
+  }
+  checkPunctuation(plan, '');
 
   const text = (path: string, value: unknown, limit: number, optional = false) => {
     if (value === undefined && optional) return;
@@ -241,10 +530,25 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     list.forEach((item: Item, i) => {
       text(`${path}[${i}].text`, item?.text, limit);
       if (item?.mark !== undefined && !MARKS.includes(item.mark)) fail(`${path}[${i}].mark`, `只能是 ${MARKS.join('、')}`);
+      if (item?.trace !== undefined) traces(`${path}[${i}].trace`, item.trace);
       if (item?.children !== undefined) {
         if (depth > 0) fail(`${path}[${i}].children`, '子清單只能一層');
         else items(`${path}[${i}].children`, item.children, 1, COUNTS.children[1], limit, depth + 1);
       }
+    });
+  };
+  /** 依據鏈的形狀；原句找不找得到、連結接不接得上由 plan-coverage.ts 核對 */
+  const traces = (path: string, list: unknown) => {
+    if (!Array.isArray(list) || !list.length) return fail(path, '要是依據鏈的陣列，至少一條');
+    list.forEach((chain: unknown, i) => {
+      if (!Array.isArray(chain) || !chain.length) return fail(`${path}[${i}]`, '一條依據鏈至少一步');
+      chain.forEach((step: TraceStep, j) => {
+        const at = `${path}[${i}][${j}]`;
+        if (typeof step?.doc !== 'string' || !step.doc) fail(`${at}.doc`, '要填 coverage.sources 或 coverage.linked 裡的檔名');
+        if (typeof step?.heading !== 'string' || !step.heading.trim()) fail(`${at}.heading`, '要填標題路徑');
+        if (typeof step?.quote !== 'string' || !step.quote.trim()) fail(`${at}.quote`, '要填這一節裡的原句');
+        else if (length(step.quote) > FIELD_LIMITS.quote) fail(`${at}.quote`, `${length(step.quote)} 字，上限 ${FIELD_LIMITS.quote}；只引關鍵的那句`);
+      });
     });
   };
   const sources = (path: string, list: unknown) => {
@@ -395,7 +699,7 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
       else if (!plan.questions.find((q) => q.id === id)?.blocks.includes(w.id)) fail(`${p}.blockedBy`, `${id} 的 blocks 沒有列 ${w.id}，兩邊要對得上`);
     });
     figure(`${p}.figure`, w.figure, REQUIRED_DEVICES);
-    items(`${p}.keyPoints`, w.keyPoints, COUNTS.keyPoints[0], COUNTS.keyPoints[1]);
+    items(`${p}.keyPoints`, w.keyPoints, plan.ledger === undefined ? COUNTS.keyPoints[0] : 0, COUNTS.keyPoints[1]);
     if (w.details) {
       text(`${p}.details.title`, w.details.title, FIELD_LIMITS.heading);
       blocks(`${p}.details.blocks`, w.details.blocks);
@@ -408,7 +712,21 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     sources(`${p}.sources`, w.sources);
   });
 
-  items('scope.doing', plan?.scope?.doing, 1);
+  const rows = plan?.scope?.rows;
+  if (rows !== undefined) {
+    if (!Array.isArray(rows) || !rows.length) fail('scope.rows', '要是陣列，至少一列；不用範圍表就拿掉這個欄位');
+    (Array.isArray(rows) ? rows : []).forEach((r, i) => {
+      const p = `scope.rows[${i}]`;
+      text(`${p}.area`, r?.area, FIELD_LIMITS.area);
+      text(`${p}.now`, r?.now, FIELD_LIMITS.item);
+      text(`${p}.change`, r?.change, FIELD_LIMITS.item);
+      if (r?.skip !== undefined && typeof r.skip !== 'boolean') fail(`${p}.skip`, '要是 true 或 false');
+      if (r?.trace !== undefined) traces(`${p}.trace`, r.trace);
+      text(`${p}.inferred`, r?.inferred, FIELD_LIMITS.short, true);
+      if (!r?.trace?.length && !r?.inferred) fail(p, '要有依據鏈（trace），或在 inferred 寫沒有原文依據時怎麼判斷的');
+    });
+  }
+  items('scope.doing', plan?.scope?.doing, Array.isArray(rows) && rows.length ? 0 : 1);
   items('scope.notDoing', plan?.scope?.notDoing, 0);
   items('scope.rationale', plan?.scope?.rationale, 0);
   sources('scope.sources', plan?.scope?.sources ?? []);
@@ -465,11 +783,18 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     if (a.method !== undefined && !(API_METHODS as readonly string[]).includes(a.method)) fail(`apis[${i}].method`, `只能是 ${API_METHODS.join('、')}`);
     if (a.spec !== undefined && (typeof a.spec !== 'string' || !/^https?:\/\/\S+$/.test(a.spec))) fail(`apis[${i}].spec`, '要是 http(s) 網址');
   });
-  if (plan?.po !== undefined) {
-    const manifestPath = join(planDir, 'images.json');
-    const manifest = existsSync(manifestPath) ? (JSON.parse(readFileSync(manifestPath, 'utf8')) as { screen: string }[]) : [];
-    issues.push(...checkPo(plan, { manifest }).errors);
+  if (plan?.po !== undefined || plan?.ledger !== undefined || plan?.imageManifest !== undefined) {
+    let manifest: ReturnType<typeof loadManifest>;
+    try { manifest = loadManifest(planDir, plan.imageManifest); }
+    catch (error) { fail('imageManifest', (error as Error).message); return issues; }
+    if (plan.po !== undefined) issues.push(...checkPo(plan, { manifest }).errors);
+    if (plan.ledger !== undefined) issues.push(...validateLedgerFields(plan, manifest));
   }
+  function checkJsonPath(field: string, file: string, label: string): void {
+    try { if (!existsSync(planJsonPath(planDir, file, label))) fail(field, '找不到指定的' + label); }
+    catch (error) { fail(field, (error as Error).message); }
+  }
+  if (plan?.apiSnapshots !== undefined) checkJsonPath('apiSnapshots', plan.apiSnapshots, 'API 快照');
   if (plan?.coverage !== undefined) {
     const c = plan.coverage;
     if (!Array.isArray(c.sources) || c.sources.length === 0) fail('coverage.sources', '至少列一份原始資料');
@@ -477,11 +802,61 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
       if (typeof src !== 'string' || /^https?:/.test(src)) return fail(`coverage.sources[${i}]`, '要是計畫旁的相對路徑');
       checkHref(`coverage.sources[${i}]`, src);
     });
+    if (c.rules !== undefined) {
+      if (plan.ledger === undefined) fail('coverage.rules', '指定完整拆條檔需要規則帳 ledger');
+      checkJsonPath('coverage.rules', c.rules, '規則檔');
+    }
+    if (c.reviewHeadings !== undefined) {
+      const at = 'coverage.reviewHeadings';
+      if (!Array.isArray(plan.ledger)) fail(at, '分批核對需要規則帳 ledger');
+      if (!Array.isArray(c.reviewHeadings) || !c.reviewHeadings.length) fail(at, '至少選擇一個原文章節');
+      else {
+        const seen = new Set<string>();
+        const docs = new Set([...(Array.isArray(c.sources) ? c.sources : []), ...(Array.isArray(c.linked) ? c.linked : [])]);
+        for (const [i, ref] of c.reviewHeadings.entries()) {
+          if (!isPlanRelativeFile(ref?.doc) || !docs.has(ref.doc) || !hasText(ref.heading)) fail(at + '[' + i + ']', '要填來源或引用文件及完整章節路徑');
+          else {
+            const key = JSON.stringify([ref.doc, ref.heading]);
+            if (seen.has(key)) fail(at + '[' + i + ']', '重複指定章節');
+            seen.add(key);
+          }
+        }
+      }
+    }
     if (!Array.isArray(c.omissions)) fail('coverage.omissions', '要是陣列；沒有省略就填 []');
     (c.omissions ?? []).forEach((o, i) => {
       if (typeof o?.item !== 'string' || !o.item.trim()) fail(`coverage.omissions[${i}].item`, '要填原始資料裡的片段');
       text(`coverage.omissions[${i}].reason`, o?.reason, FIELD_LIMITS.short);
     });
+    if (plan.ledger === undefined && c.sections !== undefined) {
+      if (!Array.isArray(c.sections)) fail('coverage.sections', '要是陣列；一個標題一筆');
+      (Array.isArray(c.sections) ? c.sections : []).forEach((x, i) => {
+        const at = `coverage.sections[${i}]`;
+        if (typeof x?.source !== 'string' || !x.source) fail(`${at}.source`, '要填 coverage.sources 裡的檔名');
+        if (typeof x?.heading !== 'string' || !x.heading.trim()) fail(`${at}.heading`, '要填標題路徑');
+        if (!Array.isArray(x?.refs) || x.refs.some((r) => typeof r !== 'string')) fail(`${at}.refs`, '要是代號陣列；不放進計畫時填 [] 並寫 omit');
+        if (x?.omit !== undefined) text(`${at}.omit`, x.omit, FIELD_LIMITS.short);
+      });
+    }
+    if (c.linked !== undefined) {
+      if (!Array.isArray(c.linked)) fail('coverage.linked', '要是檔名陣列');
+      (Array.isArray(c.linked) ? c.linked : []).forEach((src, i) => {
+        if (typeof src !== 'string' || /^https?:/.test(src)) return fail(`coverage.linked[${i}]`, '要是計畫旁的相對路徑');
+        checkHref(`coverage.linked[${i}]`, src);
+      });
+    }
+    if (c.index !== undefined) {
+      if (typeof c.index !== 'string' || /^https?:/.test(c.index)) fail('coverage.index', '要是計畫旁的相對路徑');
+      else checkHref('coverage.index', c.index);
+    }
+    if (c.follows !== undefined) {
+      if (!Array.isArray(c.follows)) fail('coverage.follows', '要是陣列');
+      (Array.isArray(c.follows) ? c.follows : []).forEach((f, i) => {
+        const at = `coverage.follows[${i}]`;
+        for (const k of ['doc', 'heading', 'target'] as const) if (typeof f?.[k] !== 'string' || !f[k].trim()) fail(`${at}.${k}`, '要是非空字串');
+        text(`${at}.reason`, f?.reason, FIELD_LIMITS.short);
+      });
+    }
   }
   return issues;
 }

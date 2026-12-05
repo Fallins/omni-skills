@@ -34,14 +34,15 @@ const warningsOf = (mutate: (p: Plan, po: Po) => void) => {
 
 const has = (list: string[], re: RegExp) => assert.ok(list.some((x) => re.test(x)), `沒有符合 ${re} 的項目：\n${list.join('\n')}`);
 
-test('PO 範例計畫通過檢查；提醒只有未對照的後端欄位與沒擷取的快照', () => {
+test('PO 範例計畫通過檢查；列出未對照欄位、快照及未驗證的使用欄位', () => {
   const dir = poFixtureDir();
   const r = checkPlan(writePlan(dir, poPlan()));
   assert.deepEqual(r.errors, []);
   assert.ok(r.ok);
   assert.deepEqual(
-    r.warnings.map((w) => w.path),
-    ['po.backend.mappings', 'po.backend.mappings', 'po.backend.mappings', 'apis[#1]'],
+    r.warnings.map(w => w.code === 'api-field-unverified' ? w.subject : w.path),
+    ['po.backend.mappings', 'po.backend.mappings', 'po.backend.mappings', 'apis[#1]',
+      'T1:#1:data.list[].dayIndex', 'T1:#2:day', 'T1:#3:status', 'T2:#1:data.list[].dayIndex'],
   );
 });
 
@@ -157,7 +158,7 @@ test('Markdown：工作卡附上做在哪端與歸這張卡的規格，標題層
   assert.ok(t1.startsWith('### T1 簽到頁'));
   assert.ok(t1.includes('**做在：**Web、App'));
   assert.ok(t1.includes('#### 規則與負責端\n\n##### 按鈕狀態（前端負責）'));
-  assert.ok(t1.includes('#### 文案與翻譯'));
+  assert.ok(t1.includes('<summary>文案與翻譯（1 筆）</summary>'));
   assert.ok(!t1.includes('連續天數的規格') && !t1.includes('##### 連續天數'));
   const t2 = renderWorkMarkdown(p, 'T2');
   assert.ok(t2.includes('**做在：**Web') && t2.includes('##### 連續天數'));
@@ -246,7 +247,7 @@ test('ER 圖與時序圖可以單獨輸出成 SVG；給了圖片位置 Markdown 
   assert.deepEqual(ds.map((d) => d.name), ['er', 'flow-F1']);
   for (const d of ds) {
     assert.ok(d.svg.startsWith(`<svg class="po-`) && d.svg.includes(`width="${d.width}" height="${d.height}"`), d.name);
-    assert.ok(d.svg.includes('<style>') && d.svg.includes('fill="#fff"') && d.svg.endsWith('</svg>'), d.name);
+    assert.ok(d.svg.includes('<style>') && d.svg.includes('fill="var(--paper)"') && d.svg.endsWith('</svg>'), d.name);
     assert.ok(!d.svg.includes('min-width'), '單獨的 SVG 不帶網頁用的寬度設定');
   }
   assert.deepEqual(poDiagrams({ ...p, po: undefined }), []);

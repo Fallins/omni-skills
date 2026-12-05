@@ -130,8 +130,11 @@ export function idsIn(text: string): string[] {
   return [...plain.matchAll(ID_RE)].map((m) => m[2]);
 }
 
-/** allowIds：腳本產出的 Markdown 會在固定位置放代號（表格代號欄、標題），不檢查正文代號。 */
-export function lintPlan(markdown: string, mode: Mode, opts: { allowIds?: boolean } = {}): LintResult {
+/**
+ * allowIds 允許產生器在表格與標題列出代號。若 Markdown 沒有圖片，
+ * 產生器可以用 hasReviewImage 核對同份 HTML 是否真的有可顯示的規格或設計圖。
+ */
+export function lintPlan(markdown: string, mode: Mode, opts: { allowIds?: boolean; hasReviewImage?: () => boolean } = {}): LintResult {
   const lines = splitLines(markdown);
   const errors: Finding[] = [];
   const warnings: Finding[] = [];
@@ -249,7 +252,7 @@ export function lintPlan(markdown: string, mode: Mode, opts: { allowIds?: boolea
         if (body.includes('**驗收') && !/^\s*- \[ \]/m.test(body)) error(lines[card.start].no, 'card-field', `工作卡「${card.title}」的驗收要寫成 - [ ] 清單`);
       }
     }
-    if (!/<img\b|!\[[^\]]*\]\(/.test(markdown)) warn(1, 'no-image', '完整版沒有任何圖片；有畫面的工作卡要附設計稿');
+    if (!/<img\b|!\[[^\]]*\]\(/.test(markdown) && !opts.hasReviewImage?.()) warn(1, 'no-image', '完整版沒有任何圖片；有畫面的工作卡要附設計稿');
   } else {
     const cards = h2.filter((s) => !SIMPLE_RESERVED.some((k) => s.title.includes(k)) && !s.title.includes('代號對照'));
     if (cards.length === 0) error(1, 'cards', '簡化版至少要有一張單的卡片（## 單號 名稱）');

@@ -1,13 +1,14 @@
+import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, helpButton, secondaryAction, workTable, copyReferenceTitle, foldGroup, tokenCss, link } from './plan-ui.ts';
 /**
  * PO 篇幅的輸出：分頁 HTML 的「共用規格」分組、Markdown，以及 API 快照彈窗。
  * ER 圖與時序圖只畫在 HTML；Markdown 改用表格。同一份輸入永遠產出同樣的文字。
  */
-import type { Api, Plan, Work } from './plan-schema.ts';
+import type { Api, Plan, PlanIssue, Work } from './plan-schema.ts';
 import { apiPath } from './plan-schema.ts';
-import type { ApiSnapshots, PoEntity, PoField, PoFlow, PoLogic, PoMark, PoRule, PoSection, Port } from './plan-po.ts';
+import type { ApiSnapshots, PoCopy, PoEntity, PoField, PoFlow, PoLogic, PoMark, PoPortNote, PoRule, PoSection, Port } from './plan-po.ts';
 import {
-  ACTOR_LABEL,
-  COPY_CHANGE_LABEL,
+  ACTOR_LABEL, stageCoverage,
+  COPY_CHANGE_LABEL, partitionCopy,
   EVIDENCE_LABEL,
   FETCH_LABEL,
   FLOW_ACTORS,
@@ -225,22 +226,26 @@ function mdStages(plan: Plan): string[] {
   ];
 }
 
-function mdCopy(plan: Plan, work?: string, level = 3): string[] {
+function mdCopy(plan: Plan, work?: string, level = 3, resourceWarnings: PlanIssue[] = []): string[] {
   const { po, screenName, refText } = lookup(plan);
   const list = po.copy.filter((c) => work === undefined || c.work === work);
   if (!list.length) return [];
-  return [
-    `${'#'.repeat(level)} 文案與翻譯`,
-    '',
-    ...mdTable(
-      ['用途', '現況 → 調整後', '什麼時候用', ...po.ports.map((p) => PORT_LABEL[p])],
-      list.map((c) => [
+  const { main, reused } = partitionCopy(list, po.ports,
+    id => resourceWarnings.some(i => i.code === 'copy-owner-unverified' && i.subject?.endsWith(':' + id)));
+  const table = (items: PoCopy[]) => mdTable(
+      ['用途', items === reused ? '顯示文案' : '現況 → 調整後', '什麼時候用', ...po.ports.map((p) => PORT_LABEL[p])],
+      items.map((c) => [
         `${c.name}<br>${screenName(c.screen)}`,
-        `${c.before !== undefined ? `~~${c.before}~~ → ` : '（新增）'}${c.after}`,
+        `${c.before === c.after ? '' : c.before !== undefined ? `~~${c.before}~~ → ` : '（新增）'}${c.after}`,
         c.when ? refText(c.when) : '—',
         ...po.ports.map((p) => `${COPY_CHANGE_LABEL[c.change[p]!] ?? '—'}<br>${c.keys[p] ? `\`${c.keys[p]}\`` : 'key 待交付'}`),
       ]),
-    ),
+    );
+  return [
+    '#'.repeat(level) + ' ' + R.workCopy, '',
+    ...(main.length ? table(main) : []),
+    ...(reused.length ? ['', '<details><summary>' + copyReferenceTitle(reused.length) + '</summary>', '',
+      ...table(reused), '', '</details>', ''] : []),
   ];
 }
 
@@ -295,7 +300,7 @@ let diagramSrc: DiagramSrc = {};
 const mdDiagram = (name: string, alt: string) => (diagramSrc[name] ? [`![${alt}](${diagramSrc[name]})`, ''] : []);
 
 /** 完整 Markdown 裡的 PO 篇幅（## 共用規格） */
-export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {}): string[] {
+export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {}, resourceWarnings?: PlanIssue[]): string[] {
   if (!plan.po) return [];
   diagramSrc = diagrams;
   return [
@@ -310,7 +315,7 @@ export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {
       return owned.length ? [`### ${w.name}的規格`, '', ...owned] : [];
     }),
     ...mdPortNotes(plan),
-    ...mdCopy(plan),
+    ...mdCopy(plan, undefined, 3, resourceWarnings),
     ...mdScenarios(plan),
     ...mdStages(plan),
     ...mdDemo(plan),
@@ -328,8 +333,27 @@ export function poPlanPartMarkdown(plan: Plan): string[] {
 export function poWorkMarkdown(plan: Plan, w: Work, diagrams: DiagramSrc = {}): string[] {
   if (!plan.po) return [];
   diagramSrc = diagrams;
-  const out = [`**做在：**${(w.ports ?? []).map((p) => PORT_LABEL[p]).join('、') || '—'}`, ''];
-  return [...out, ...mdOwned(plan, w.id, 4), ...mdCopy(plan, w.id, 4)];
+  const { screenName } = lookup(plan);
+  const x = workPoScope(plan, w);
+  const apiName = (id: string) => plan.apis.find((a) => a.id === id)?.name ?? id;
+  const out = [
+    `**做在：**${(w.ports ?? []).map((p) => PORT_LABEL[p]).join('、') || '—'}`,
+    '',
+    ...(x.screens.length ? [`**畫面：**${x.screens.map((sc) => sc.name).join('、')}`, ''] : []),
+  ];
+  const data = x.data.length || x.apis.length
+    ? [
+        '#### 資料與 API',
+        '',
+        ...(!w.resourceReview && x.apis.length ? [`會用到的 API：${x.apis.map((id) => `${id} ${apiName(id)}`).join('、')}`, ''] : []),
+        ...(x.data.length ? mdTable(['資料', '更新與失效', '取不到時'], x.data.map((d) => [`${d.name}：${d.meaning}`, d.refresh, d.onError])) : []),
+      ]
+    : [];
+  const notes = x.notes.length
+    ? ['#### 各端注意事項', '', ...mdTable(['端', '分類', '畫面', '內容'], x.notes.map((n) => [PORT_LABEL[n.port], NOTE_KIND_LABEL[n.kind], n.screens?.length ? n.screens.map(screenName).join('、') : '整頁通用', n.text]))]
+    : [];
+  const cases = x.scenarios.length ? ['#### 測試情境', '', ...mdTable(['情境', '類別', '準備的資料', '預期看到'], x.scenarios.map((c) => [c.name, SCENARIO_KIND_LABEL[c.kind], c.data, c.expect]))] : [];
+  return [...out, ...mdOwned(plan, w.id, 4), ...(w.resourceReview ? [] : mdCopy(plan, w.id, 4)), ...data, ...notes, ...cases];
 }
 
 /** PO 篇幅切出來的共用子任務（acceptance、model、demo） */
@@ -356,7 +380,8 @@ function prose(inline: Inline, t: string): string {
 
 /** API 編號標籤：點了開快照彈窗 */
 export function apiChip(api: Api | undefined, id: string, withName = true): string {
-  return `<button type="button" class="api-chip" data-api="${esc(id)}" title="${esc(api ? `${api.name}　${apiPath(api)}` : id)}">${esc(id)}${withName && api ? ` ${esc(api.name)}` : ''}<span class="ext">↗</span></button>`;
+  return link(api?.spec || '#api-'+id.slice(1),esc(id+(withName && api ? ' '+api.name : '')),{class:'api-chip','data-api':id,'aria-haspopup':'dialog',title:api ? api.name+' '+apiPath(api) : id});
+
 }
 
 /** ER 圖：由上往下分層、資料表樣式方塊、鴉爪記號；有後端對照時標來源 API。 */
@@ -393,7 +418,7 @@ export function poDiagrams(plan: Plan): PoDiagram[] {
     if (!m) throw new Error(`diagram ${name}: unexpected svg header`);
     const [, cls, w, h] = m;
     const head = `<svg class="${cls}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="-apple-system,BlinkMacSystemFont,'PingFang TC','Noto Sans TC','Microsoft JhengHei',sans-serif"`;
-    const body = svg.slice(m[0].length).replace(/^([^>]*>)/, `$1<style>${DIAGRAM_CSS}</style><rect width="100%" height="100%" fill="#fff"/>`);
+    const body = svg.slice(m[0].length).replace(/^([^>]*>)/, `$1<style>${tokenCss}${DIAGRAM_CSS}</style><rect width="100%" height="100%" fill="var(--paper)"/>`);
     return { name, title, width: Number(w), height: Number(h), svg: `${head}${body}` };
   };
   const out: PoDiagram[] = [];
@@ -510,30 +535,51 @@ export function erSvg(po: PoSection, apiSources: Map<string, Api[]>): string {
   const width = Math.max(CW, ...[...boxes.values()].map((b) => b.x + W + 20));
   const height = Math.max(...[...boxes.values()].map((b) => b.y + b.h)) + 20;
   const defs = `<defs><marker id="po-one" viewBox="0 0 12 12" refX="12" refY="6" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M4 0 V12" class="mk"/></marker><marker id="po-many" viewBox="0 0 12 12" refX="12" refY="6" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M0 6 L12 0 M0 6 L12 6 M0 6 L12 12" class="mk"/></marker></defs>`;
-  return `<svg class="po-er" viewBox="0 0 ${width} ${height}" style="width:100%;min-width:${Math.round(width * 0.85)}px;max-width:${width}px" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="資料模型關聯圖">${defs}${edges.join('')}${labels.join('')}${body.join('')}</svg>`;
+  return `<svg class="po-er" viewBox="0 0 ${width} ${height}" style="width:100%;min-width:${width}px;max-width:${width}px" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="資料模型關聯圖">${defs}${edges.join('')}${labels.join('')}${body.join('')}</svg>`;
 }
 
 /** 時序圖：使用者、前端、後端 API、推播各一條線，步驟由上到下編號 */
-export function seqSvg(f: PoFlow, apiName: (id: string) => string): string {
+export function seqSvg(f: PoFlow, apiName: (id: string) => string, location = 'flow'): string {
+  const marker = esc(location + '-' + f.id + '-arrow');
   const COL = 210, TOP = 56, STEP = 58;
   /** 只畫這條流程用到的角色，順序固定 */
   const actors = FLOW_ACTORS.filter((a) => f.steps.some((s) => s.from === a || s.to === a));
   const x = (a: (typeof FLOW_ACTORS)[number]) => 90 + actors.indexOf(a) * COL;
-  const h = TOP + f.steps.length * STEP + 24;
-  const w = 90 + (actors.length - 1) * COL + 120;
+  const labels = f.steps.map((step, i) => {
+    const rows: string[] = [''];
+    let width = 0;
+    for (const char of (i + 1) + '. ' + step.text + (f.failures.some(failure => failure.step === i + 1) ? ' ⚠' : '')) {
+      const advance = char.charCodeAt(0) <= 127 ? 8 : 16;
+      if (width + advance > COL - 24) { rows.push(''); width = 0; }
+      rows[rows.length - 1] += char;
+      width += advance;
+    }
+    return rows;
+  });
+  let top = TOP;
+  const positions = labels.map(lines => {
+    top += (lines.length - 1) * 20;
+    const y = top + 22;
+    top += STEP;
+    return y;
+  });
+  const h = top + 24;
+  const rightLoop = f.steps.some(step => step.from === step.to && step.to === actors.at(-1));
+  const w = 90 + (actors.length - 1) * COL + (rightLoop ? COL + 55 : 120);
   const parts: string[] = [];
   for (const a of actors) parts.push(`<rect class="actor" x="${x(a) - 55}" y="8" width="110" height="30" rx="6"/><text class="an" x="${x(a)}" y="28" text-anchor="middle">${ACTOR_LABEL[a]}</text><line class="life" x1="${x(a)}" y1="38" x2="${x(a)}" y2="${h - 8}"/>`);
   f.steps.forEach((s, i) => {
-    const y = TOP + i * STEP + 22;
+    const y = positions[i];
     const x1 = x(s.from), x2 = x(s.to);
-    const fail = f.failures.some((z) => z.step === i + 1);
     const self = x1 === x2;
     parts.push(
       self
-        ? `<path class="msg" d="M${x1} ${y - 4} h40 v14 h-34" fill="none" marker-end="url(#po-ah)"/>`
-        : `<line class="msg${s.from === 'api' || s.from === 'push' ? ' back' : ''}" x1="${x1}" y1="${y}" x2="${x2 + (x2 > x1 ? -6 : 6)}" y2="${y}" marker-end="url(#po-ah)"/>`,
+        ? `<path class="msg" d="M${x1} ${y - 4} h40 v14 h-34" fill="none" marker-end="url(#${marker})"/>`
+        : `<line class="msg${s.from === 'api' || s.from === 'push' ? ' back' : ''}" x1="${x1}" y1="${y}" x2="${x2 + (x2 > x1 ? -6 : 6)}" y2="${y}" marker-end="url(#${marker})"/>`,
     );
-    parts.push(`<text class="mt" x="${self ? x1 + 48 : (x1 + x2) / 2}" y="${y - 8}" text-anchor="${self ? 'start' : 'middle'}">${i + 1}. ${esc(s.text)}${fail ? ' ⚠' : ''}</text>`);
+    const labelX = self ? x1 + 48 : (x1 + x2) / 2;
+    parts.push(`<text class="mt" text-anchor="${self ? 'start' : 'middle'}">${labels[i].map((line,j) =>
+      `<tspan x="${labelX}" y="${y - 8 - 20 * (labels[i].length - 1 - j)}">${esc(line)}</tspan>`).join('')}</text>`);
     if (s.apis?.length) {
       let ax = (self ? x1 + 48 : (x1 + x2) / 2 - (s.apis.length * 44) / 2);
       for (const a of s.apis) {
@@ -542,7 +588,7 @@ export function seqSvg(f: PoFlow, apiName: (id: string) => string): string {
       }
     }
   });
-  return `<svg class="po-seq" viewBox="0 0 ${w} ${h}" style="width:100%;min-width:${Math.min(w, 760)}px;max-width:${w}px" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(f.name)}時序圖"><defs><marker id="po-ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5b636e"/></marker></defs>${parts.join('')}</svg>`;
+  return `<svg class="po-seq" viewBox="0 0 ${w} ${h}" style="width:${w}px;min-width:${w}px;height:auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(f.name)}時序圖"><defs><marker id="${marker}" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--muted)"/></marker></defs>${parts.join('')}</svg>`;
 }
 
 export interface PoPage {
@@ -552,14 +598,14 @@ export interface PoPage {
 }
 
 /** 「共用規格」分組的頁面 */
-export function poPages(plan: Plan, opts: { inline: Inline; print: boolean }): PoPage[] {
-  if (!plan.po) return [];
-  const { po, byId, screenName, workName, scenarioName, fieldOf, typeText, refText } = lookup(plan);
+/** HTML 共用的小元件；共用規格頁與工作卡都用這一份，內容才不會兩邊不一樣 */
+function htmlCtx(plan: Plan, opts: { inline: Inline; print: boolean }) {
+  const { po, byId, screenName, workName, fieldOf, refText } = lookup(plan);
   const p = (t: string) => prose(opts.inline, t);
   const apiById = new Map(plan.apis.map((a) => [a.id, a]));
   const chip = (id: string, withName = true) => apiChip(apiById.get(id), id, withName);
   const scList = (ids: string[]) => ids.map((x) => `<span class="chip">${esc(screenName(x))}</span>`).join('');
-  const ownerTag = (w?: string) => `<span class="own">${w ? `歸 <a href="#${esc(w)}">${esc(workName(w))}</a>` : '多張卡共用'}</span>`;
+  const ownerTag = (w?: string) => `<span class="own">${w ? `歸 ${link(`#${w}`, esc(workName(w)))}` : '多張卡共用'}</span>`;
   const fieldRef = (ref: string) => {
     const { e, f } = fieldOf(ref);
     return e && f ? `<code>${esc(e.code)}.${esc(f.code)}</code><span class="zh">${esc(e.name)}的${esc(f.name)}</span>` : `<code>${esc(ref)}</code>`;
@@ -567,17 +613,74 @@ export function poPages(plan: Plan, opts: { inline: Inline; print: boolean }): P
   const entRef = (id: string) => `<code>${esc(byId.get(id)?.code ?? id)}</code><span class="zh">${esc(byId.get(id)?.name ?? '')}</span>`;
   const mark = (m?: PoMark) => `<span class="pmark ${m ?? 'suggest'}">${MARK_LABEL[m ?? 'suggest']}</span>`;
   const open = opts.print ? ' open' : '';
+  /** anchor 為 false 時不帶 id（工作卡裡的副本），改放一個連到共用頁的「原處」 */
+  const idAttr = (id: string, anchor: boolean) => (anchor ? ` id="po-${esc(id)}"` : '');
+  const home = (id: string, anchor: boolean) => (anchor ? '' : ` ${link(`#po-${id}`, '原處', {'class': 'home'})}`);
+  const rule = (r: PoRule, anchor = true) => `<article class="rule"${idAttr(r.id, anchor)}><header><b>${esc(r.title)}</b><span><span class="owner ${r.owner}">${OWNER_LABEL[r.owner]}</span>${anchor ? ownerTag(r.work) : home(r.id, anchor)}</span></header>
+<div class="stmt">${p(r.statement)}</div>
+${r.decision ? `<table class="decision"><thead><tr>${r.decision.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${r.decision.rows.map((row) => `<tr>${row.map((c) => `<td>${opts.inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
+<div class="lbl">例子</div><table class="extable"><thead><tr><th>情況</th><th>畫面應該</th></tr></thead><tbody>${r.examples.map((x) => `<tr><td>${p(x.given)}</td><td>${p(x.expect)}</td></tr>`).join('')}</tbody></table>
+${r.basis.length ? `<div class="field-basis"><span class="lbl">依據欄位</span>${r.basis.map((b) => `<span class="fref">${fieldRef(b)}</span>`).join('')}</div>` : ''}</article>`;
+  const flow = (f: PoFlow, anchor = true, h = 'h3', location = 'flow') => `<${h}${idAttr(f.id, anchor)}>${esc(f.name)} ${anchor ? ownerTag(f.work) : home(f.id, anchor)}</${h}><div class="scroll">${seqSvg(f, (id) => {
+        const a = apiById.get(id);
+        return a ? `${a.name}　${apiPath(a)}` : id;
+      }, location)}</div>${f.failures.length || anchor ? `<table><thead><tr><th>步驟</th><th>失敗或刷新</th><th>處理</th><th>狀態</th></tr></thead><tbody>${f.failures.map((x) => `<tr><td>${x.step}</td><td>${esc(x.what)}</td><td>${p(x.handling)}</td><td>${mark(x.mark)}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  const logic = (l: PoLogic, anchor = true, h = 'h3') => `<article class="logic"${idAttr(l.id, anchor)}><${h}>${esc(l.name)} ${anchor ? ownerTag(l.work) : home(l.id, anchor)}</${h}><p>${p(l.purpose)}</p>
+<div class="io"><div><div class="lbl">輸入</div>${l.inputs.map((b) => `<div class="fref">${fieldRef(b)}</div>`).join('')}</div><div><div class="lbl">輸出</div>${p(l.output)}</div></div>
+<div class="lbl">步驟</div><ol class="steps">${l.steps.map((x) => `<li>${p(x)}</li>`).join('')}</ol>
+${l.examples.length ? `<table class="extable"><thead><tr><th>輸入情況</th><th>結果</th></tr></thead><tbody>${l.examples.map((x) => `<tr><td>${p(x.input)}</td><td>${p(x.output)}</td></tr>`).join('')}</tbody></table>` : ''}
+<div class="lbl">${R.pseudo}</div><pre>${anchor ? esc(l.code) : highlightPseudo(l.code)}</pre></article>`;
+  const copyTable = (items: PoCopy[], anchor = true, kind: 'main' | 'reuse' = 'main', warnings: PlanIssue[] = []) => {
+    const headers = ['用途', kind === 'reuse' ? '顯示文案' : '現況 → 調整後', '什麼時候用', ...po.ports.map(x => PORT_LABEL[x])];
+    const rows = items.map(c => {
+      const info = (text: string) => '<div class="sub">' + esc(text) + '</div>';
+      const notes = warnings.filter(i => i.subject?.endsWith(':' + c.id)).map(i => info(i.message)).join('');
+      const before = c.before === c.after ? '' : c.before === undefined ? info('（新增）')
+        : '<div class="old">' + esc(c.before) + '</div><div class="to">↓</div>';
+      return [
+        '<b>' + esc(c.name) + '</b><div>' + scList([c.screen]) + '</div>' +
+          (anchor ? ownerTag(c.work) : home(c.id, anchor)) + (c.note ? info(c.note) : '') + notes,
+        before + '<div class="new">' + esc(c.after) + '</div>',
+        c.when ? esc(refText(c.when)) : '—',
+        ...po.ports.map(x =>
+          '<span class="chg ' + esc(c.change[x] ?? '') + '">' + (COPY_CHANGE_LABEL[c.change[x]!] ?? '待確認') + '</span>' +
+          (c.keys[x] ? '<div><code>' + esc(c.keys[x]!) + '</code></div>' : '') +
+          (!c.keys[x] || c.keyStatus === 'pending' ? '<div class="pend">key 待交付</div>' : '')),
+      ];
+    });
+    return workTable(R.workCopy, headers, rows, {
+      className: 'work-table copy',
+      rowAttrs: i => ({ ...(anchor ? { id: 'po-' + items[i].id } : {}), 'data-copy-kind': kind }),
+    });
+  };
+  const note = (n: PoPortNote) => `<div class="note" data-kind="${n.kind}"><span class="tag ${n.kind}">${NOTE_KIND_LABEL[n.kind]}</span><div>${p(n.text)}</div></div>`;
+  return { p, apiById, chip, scList, ownerTag, fieldRef, entRef, mark, open, rule, flow, logic, copyTable, note };
+}
+
+/** 標題或欄位旁的說明。原生彈窗支援鍵盤、Esc 與點外關閉。 */
+export function fieldHelp(id: string, label: string, body: string, print: boolean): string {
+  if (!body) return '';
+  return helpButton(id,label,body,print);
+}
+
+export function poPages(plan: Plan, opts: { inline: Inline; print: boolean; resourceWarnings?: PlanIssue[] }): PoPage[] {
+  if (!plan.po) return [];
+  const { po, byId, screenName, workName, scenarioName, fieldOf, typeText } = lookup(plan);
+  const { p, apiById, chip, scList, fieldRef, entRef, mark, rule, flow, logic, copyTable, note } = htmlCtx(plan, opts);
   const apiSources = apiSourcesOf(plan);
   const mapOf = (ref: string) => (po.backend?.mappings ?? []).filter((m) => m.field === ref).map((m) => `${chip(m.api, false)} <code>${esc(m.path)}</code>`).join('<br>');
-  const wrap = (title: string, inner: string) => `<div class="po"><h2>${esc(title)}</h2>${inner}</div>`;
+  let helpNumber = 0;
+  const help = (label: string, content: string) => fieldHelp('po-help-' + (++helpNumber), label, content, opts.print);
+  const wrap = (title: string, inner: string, guide = '') => '<div class="po"><header class="po-title"><h2>'
+    + esc(title) + '</h2>' + (guide ? help(title + '閱讀說明', guide) : '') + '</header><div data-block="content">' + inner + '</div></div>';
   const pages: PoPage[] = [];
 
-  pages.push({
+  if (po.premises.length || po.screens.length) pages.push({
     id: 'po-premise',
     nav: '核心前提與端口',
     body: wrap('核心前提與端口', `<div class="cards">${po.premises.map((x) => `<div class="pcard"><div class="ch">${mark(x.mark)}<b>${esc(x.title)}</b></div><div>${p(x.text)}</div></div>`).join('')}</div>
 <h3>畫面 × 端口</h3><table><thead><tr><th>畫面</th><th>要處理的狀態</th>${po.ports.map((x) => `<th>${PORT_LABEL[x]}</th>`).join('')}</tr></thead><tbody>${po.screens
-      .map((s) => `<tr><td><b>${esc(s.name)}</b>${s.note ? `<div class="sub">${p(s.note)}</div>` : ''}</td><td>${s.states.map((st) => `<span class="chip">${STATE_LABEL[st]}</span>`).join('')}</td>${po.ports
+      .map((s) => `<tr id="po-${esc(s.id)}"><td><b>${esc(s.name)}</b>${s.note ? `<div class="sub">${p(s.note)}</div>` : ''}</td><td>${s.states.map((st) => `<span class="chip">${STATE_LABEL[st]}</span>`).join('')}</td>${po.ports
         .map((x) => {
           const pw = s.ports[x];
           return `<td>${pw ? `<span class="work ${pw.work}">${PORT_WORK_LABEL[pw.work]}</span>${pw.note ? `<div class="sub">${p(pw.note)}</div>` : ''}` : '—'}</td>`;
@@ -593,125 +696,108 @@ export function poPages(plan: Plan, opts: { inline: Inline; print: boolean }): P
   }));
   const cols = po.backend ? 6 : 5;
   const fieldRow = (e: PoEntity, f: PoField, cls: string) =>
-    `<tr class="${cls}"><td><code>${esc(f.code)}</code><span class="zh">${esc(f.name)}</span>${f.note ? `<div class="sub">${p(f.note)}</div>` : ''}</td><td><code>${esc(typeText(f.type))}</code></td><td>${f.required ? '<span class="dot req"></span>必填' : '<span class="dot opt"></span>選填'}</td><td>${f.missing ? p(f.missing) : '—'}</td><td>${scList(f.screens)}</td>${po.backend ? `<td>${mapOf(`${e.id}.${f.code}`) || '<span class="warn">未對照</span>'}</td>` : ''}</tr>`;
-  pages.push({
+    `<tr class="${cls}"><td><code>${esc(f.code)}</code><span class="zh">${esc(f.name)}</span>${f.note ? help(f.name + '欄位說明', `<p>${p(f.note)}</p>`) : ''}</td><td><code>${esc(typeText(f.type))}</code></td><td>${f.required ? '<span class="dot req"></span>必填' : '<span class="dot opt"></span>選填'}</td><td>${f.missing ? p(f.missing) : '—'}</td><td>${scList(f.screens)}</td>${po.backend ? `<td>${mapOf(`${e.id}.${f.code}`) || '<span class="warn">未對照</span>'}</td>` : ''}</tr>`;
+  if (po.entities.length) pages.push({
     id: 'po-model',
     nav: '資料模型',
-    body: wrap('資料模型', `<details class="howto"${open || ' open'}><summary>怎麼看這張圖</summary><ol>
-<li><b>每個方塊是一種資料。</b>上方是中文名，右邊灰字是程式裡用的英文名。</li>
-<li><b>方塊裡一行是一個欄位。</b>左邊是英文欄位名，右邊是型別。<span class="dot req"></span> 是必填，<span class="dot opt"></span> 是選填；選填欄位缺值時怎麼處理，寫在下面的欄位表。</li>
-<li><b>黃色那一列以下</b>，是只有某種情況才有的欄位。</li>
-<li><b>線是兩種資料的關係，看線兩端的記號。</b>一條直線代表「一個」，分岔的爪代表「多個」；線上的字是關係的說明。</li>
-<li><b>型別寫的是另一個英文名</b>，代表值只能從那個列舉裡選，或指向那種資料；後面加 <code>[]</code> 代表是一串清單。</li>
-${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支後端 API 提供，點了可以看後端文件。</li>' : ''}
-</ol></details>
+    body: wrap('資料模型', `
 <div class="scroll">${erSvg(po, apiSources)}</div>
 ${relRows.length ? `<h3>關係一覽</h3><table class="narrow"><thead><tr><th>從</th><th>到</th><th>說明</th></tr></thead><tbody>${relRows.join('')}</tbody></table>` : ''}
 ${po.entities
       .filter((e) => e.kind === 'entity')
-      .map((e) => `<h3><code class="big">${esc(e.code)}</code> ${esc(e.name)}</h3><p class="sub">${p(e.description)}</p><table><thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>缺值處理</th><th>用在</th>${po.backend ? '<th>後端來源</th>' : ''}</tr></thead><tbody>${(e.fields ?? []).map((f) => fieldRow(e, f, '')).join('')}${(e.variants ?? [])
+      .map((e) => `<h3 id="po-${esc(e.id)}"><code class="big">${esc(e.code)}</code> ${esc(e.name)}</h3><p class="sub">${p(e.description)}</p><table><thead><tr><th>欄位</th><th>型別</th><th>必填${help('必填欄位說明', '<p>資料來源必須提供這個欄位。選填欄位的缺值行為列在下一欄。</p>')}</th><th>缺值處理</th><th>用在</th>${po.backend ? '<th>後端來源</th>' : ''}</tr></thead><tbody>${(e.fields ?? []).map((f) => fieldRow(e, f, '')).join('')}${(e.variants ?? [])
         .map((v) => `<tr class="vh"><td colspan="${cols}">◆ 只有 ${esc(v.when)} 時</td></tr>${v.fields.map((f) => fieldRow(e, f, 'v')).join('')}`)
         .join('')}</tbody></table>`)
       .join('')}
 ${po.entities.some((e) => e.kind === 'enum') ? `<h3>列舉</h3><table><thead><tr><th>列舉</th><th>可以是</th></tr></thead><tbody>${po.entities
       .filter((e) => e.kind === 'enum')
-      .map((e) => `<tr><td><code class="big">${esc(e.code)}</code><span class="zh">${esc(e.name)}</span></td><td>${(e.values ?? []).map((v) => `<code>${esc(v.code)}</code> ${esc(v.name)}${v.note ? `<span class="sub">（${esc(v.note)}）</span>` : ''}`).join('<br>')}</td></tr>`)
-      .join('')}</tbody></table>` : ''}`),
+      .map((e) => `<tr id="po-${esc(e.id)}"><td><code class="big">${esc(e.code)}</code><span class="zh">${esc(e.name)}</span></td><td>${(e.values ?? []).map((v) => `<code>${esc(v.code)}</code> ${esc(v.name)}${v.note ? help(v.name + '列舉值說明', `<p>${p(v.note)}</p>`) : ''}`).join('<br>')}</td></tr>`)
+      .join('')}</tbody></table>` : ''}`, `<ol>
+<li>每個方塊是一種資料。上方是中文名，右邊灰字是程式裡用的英文名。</li>
+<li>方塊裡一行是一個欄位。左邊是英文欄位名，右邊是型別。<span class="dot req"></span> 是必填，<span class="dot opt"></span> 是選填；選填欄位缺值時怎麼處理，寫在下面的欄位表。</li>
+<li><b>黃色那一列以下</b>，是只有某種情況才有的欄位。</li>
+<li>線是兩種資料的關係，看線兩端的記號。一條直線代表「一個」，分岔的爪代表「多個」；線上的字是關係的說明。</li>
+<li><b>型別寫的是另一個英文名</b>，代表值只能從那個列舉裡選，或指向那種資料；後面加 <code>[]</code> 代表是一串清單。</li>
+${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支後端 API 提供，點了可以看後端文件。</li>' : ''}
+</ol>`),
   });
 
-  pages.push({
+  if (po.dataNeeds.length) pages.push({
     id: 'po-data',
     nav: '畫面需要的資料',
-    body: wrap('畫面需要的資料', `<table><thead><tr><th>資料</th><th>取得時機</th><th>更新與失效</th><th>取不到時</th><th>限制</th><th>用在</th><th>後端 API</th></tr></thead><tbody>${po.dataNeeds
+    body: wrap('畫面需要的資料', `<table><thead><tr><th>資料</th><th>取得時機${help('取得時機說明', '<p>在哪個畫面事件讀取資料，例如進入頁面或送出操作後。</p>')}</th><th>更新與失效${help('更新與失效說明', '<p>何時重新取得資料，以及何時停止使用舊值。</p>')}</th><th>取不到時</th><th>限制</th><th>用在</th><th>後端 API</th></tr></thead><tbody>${po.dataNeeds
       .map((d) => {
         const apisFor = [...new Set((po.backend?.mappings ?? []).filter((m) => d.entities.includes(m.field.split('.')[0])).map((m) => m.api))];
-        return `<tr><td><b>${esc(d.name)}</b><div class="sub">${p(d.meaning)}</div><div class="models">${d.entities.map(entRef).join('')}</div></td><td>${d.timing.map((t) => `<span class="chip">${FETCH_LABEL[t]}</span>`).join('')}</td><td>${p(d.refresh)}</td><td class="${/沒有定義|未定義/.test(d.onError) ? 'warn' : ''}">${p(d.onError)}</td><td>${p(d.limits)}</td><td>${scList(d.screens)}</td><td>${apisFor.length ? apisFor.map((a) => chip(a)).join('') : '<span class="warn">待後端提供</span>'}</td></tr>`;
+        return `<tr id="po-${esc(d.id)}"><td><b>${esc(d.name)}</b><div class="sub">${p(d.meaning)}</div><div class="models">${d.entities.map(entRef).join('')}</div></td><td>${d.timing.map((t) => `<span class="chip">${FETCH_LABEL[t]}</span>`).join('')}</td><td>${p(d.refresh)}</td><td class="${/沒有定義|未定義/.test(d.onError) ? 'warn' : ''}">${p(d.onError)}</td><td>${p(d.limits)}</td><td>${scList(d.screens)}</td><td>${apisFor.length ? apisFor.map((a) => chip(a)).join('') : '<span class="warn">待後端提供</span>'}</td></tr>`;
       })
       .join('')}</tbody></table>`),
   });
 
-  pages.push({
+  if (po.rules.length) pages.push({
     id: 'po-rules',
     nav: '規則與負責端',
-    body: wrap('規則與負責端', `<p class="sub">每條規則先看一句話，再看判斷表或例子。<br>「負責」是這條規則由哪一邊保證正確：後端負責時，前端只照後端給的值顯示、不自己算。</p>
-<div class="rules">${po.rules
-      .map((r) => `<article class="rule" id="po-${esc(r.id)}"><header><b>${esc(r.title)}</b><span><span class="owner ${r.owner}">${OWNER_LABEL[r.owner]}</span>${ownerTag(r.work)}</span></header>
-<div class="stmt">${p(r.statement)}</div>
-${r.decision ? `<table class="decision"><thead><tr>${r.decision.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${r.decision.rows.map((row) => `<tr>${row.map((c) => `<td>${opts.inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
-<div class="lbl">例子</div><table class="extable"><thead><tr><th>情況</th><th>畫面應該</th></tr></thead><tbody>${r.examples.map((x) => `<tr><td>${p(x.given)}</td><td>${p(x.expect)}</td></tr>`).join('')}</tbody></table>
-${r.basis.length ? `<div class="basis"><span class="lbl">依據欄位</span>${r.basis.map((b) => `<span class="fref">${fieldRef(b)}</span>`).join('')}</div>` : ''}</article>`)
-      .join('')}</div>`),
+    body: wrap('規則與負責端', `
+<div class="rules">${po.rules.map((r) => rule(r)).join('')}</div>`, `<p>每條規則先看一句話，再看判斷表或例子。<br>「負責」是這條規則由哪一邊保證正確：後端負責時，前端只照後端給的值顯示、不自己算。</p>`),
   });
 
-  pages.push({
+  if (po.flows.length) pages.push({
     id: 'po-flows',
     nav: '關鍵流程',
-    body: wrap('關鍵流程', `<p class="sub">由上往下照順序讀，箭頭是誰把什麼交給誰。<br>帶 ⚠ 的步驟有失敗處理，寫在圖下面的表；藍色編號是用到的 API，點了看後端文件。</p>${po.flows
-      .map((f) => `<h3 id="po-${esc(f.id)}">${esc(f.name)} ${ownerTag(f.work)}</h3><div class="scroll">${seqSvg(f, (id) => {
-        const a = apiById.get(id);
-        return a ? `${a.name}　${apiPath(a)}` : id;
-      })}</div><table><thead><tr><th>步驟</th><th>失敗或刷新</th><th>處理</th><th>狀態</th></tr></thead><tbody>${f.failures.map((x) => `<tr><td>${x.step}</td><td>${esc(x.what)}</td><td>${p(x.handling)}</td><td>${mark(x.mark)}</td></tr>`).join('')}</tbody></table>`)
-      .join('')}`),
+    body: wrap('關鍵流程', `${po.flows.map((f) => flow(f)).join('')}`, `<p>由上往下照順序讀，箭頭是誰把什麼交給誰。<br>帶 ⚠ 的步驟有失敗處理，寫在圖下面的表；藍色編號是用到的 API，點了看後端文件。</p>`),
   });
 
-  pages.push({
+  if (po.logic.length) pages.push({
     id: 'po-logic',
     nav: '邏輯',
-    body: wrap('邏輯', `<p class="sub">先看中文步驟和例子就能理解。<br>pseudocode 給工程師實作用，寫法接近 JS 但不寫型別，Web 和 App 各自翻成自己的程式。</p>${po.logic
-      .map((l) => `<article class="logic" id="po-${esc(l.id)}"><h3>${esc(l.name)} ${ownerTag(l.work)}</h3><p>${p(l.purpose)}</p>
-<div class="io"><div><div class="lbl">輸入</div>${l.inputs.map((b) => `<div class="fref">${fieldRef(b)}</div>`).join('')}</div><div><div class="lbl">輸出</div>${p(l.output)}</div></div>
-<div class="lbl">步驟</div><ol class="steps">${l.steps.map((x) => `<li>${p(x)}</li>`).join('')}</ol>
-${l.examples.length ? `<table class="extable"><thead><tr><th>輸入情況</th><th>結果</th></tr></thead><tbody>${l.examples.map((x) => `<tr><td>${p(x.input)}</td><td>${p(x.output)}</td></tr>`).join('')}</tbody></table>` : ''}
-<details${open}><summary>給工程師的 pseudocode</summary><pre>${esc(l.code)}</pre></details></article>`)
-      .join('')}`),
+    body: wrap('邏輯', `${po.logic.map((l) => logic(l)).join('')}`, `<p>先看中文步驟和例子就能理解。<br>pseudocode 給工程師實作用，寫法接近 JS 但不寫型別，Web 和 App 各自翻成自己的程式。</p>`),
   });
 
   const noteRows = [...po.screens.map((x) => ({ id: x.id, name: x.name })), { id: '', name: '整頁通用' }];
-  pages.push({
+  if (po.portNotes.length) pages.push({
     id: 'po-ports',
     nav: '各端注意事項',
-    body: wrap('各端注意事項', `<p class="sub">依畫面分列、兩端對照；條目多的時候用按鈕只看某一類。</p>${opts.print ? '' : `<div class="filter"><button type="button" class="on" data-kind="all">全部 ${po.portNotes.length}</button>${NOTE_KINDS.map((k) => `<button type="button" data-kind="${k}">${NOTE_KIND_LABEL[k]} ${po.portNotes.filter((n) => n.kind === k).length}</button>`).join('')}</div>`}
+    body: wrap('各端注意事項', `${opts.print ? '' : `<div class="filter" role="group" aria-label="篩選">${filterButton('全部',po.portNotes.length,true,{'data-kind':'all',class:'on'})}${NOTE_KINDS.map(k => filterButton(NOTE_KIND_LABEL[k],po.portNotes.filter(n => n.kind===k).length,false,{'data-kind':k})).join('')}</div>`}
 <table class="notes"><thead><tr><th>畫面</th>${po.ports.map((x) => `<th>${PORT_LABEL[x]}</th>`).join('')}</tr></thead><tbody>${noteRows
       .map((row) => {
         const notesFor = (port: Port) => po.portNotes.filter((n) => n.port === port && (row.id ? n.screens?.includes(row.id) : !n.screens?.length));
         if (!po.ports.some((x) => notesFor(x).length)) return '';
-        return `<tr><td><b>${esc(row.name)}</b></td>${po.ports.map((x) => `<td>${notesFor(x).map((n) => `<div class="note" data-kind="${n.kind}"><span class="tag ${n.kind}">${NOTE_KIND_LABEL[n.kind]}</span><div>${p(n.text)}</div></div>`).join('') || '<span class="sub">—</span>'}</td>`).join('')}</tr>`;
+        return `<tr><td><b>${esc(row.name)}</b></td>${po.ports.map((x) => `<td>${notesFor(x).map(note).join('') || '<span class="sub">—</span>'}</td>`).join('')}</tr>`;
       })
-      .join('')}</tbody></table>`),
+      .join('')}</tbody></table><p class="filter-empty" hidden>${R.empty}</p>`, `<p>依畫面分列、兩端對照；條目多的時候用按鈕只看某一類。</p>`),
   });
 
   if (po.copy.length) {
+    const warnings = (opts.resourceWarnings ?? []).filter(i => i.code === 'copy-owner-unverified');
+    const { main, reused } = partitionCopy(po.copy, po.ports, id => warnings.some(i => i.subject?.endsWith(':' + id)));
+    const primary = main.length ? copyTable(main, true, 'main', warnings) : '';
+    const reference = reused.length ? foldGroup(copyReferenceTitle(reused.length), copyTable(reused, true, 'reuse'),
+      opts.print, { class: 'copy-reference' }) : '';
     pages.push({
       id: 'po-copy',
-      nav: '文案與翻譯',
-      body: wrap('文案與翻譯', `<p class="sub">一列一段文案。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>「key 待交付」要列成待確認問題，交付後補上。</p>
-<table class="copy"><thead><tr><th>用途</th><th>現況 → 調整後</th><th>什麼時候用</th>${po.ports.map((x) => `<th>${PORT_LABEL[x]}</th>`).join('')}</tr></thead><tbody>${po.copy
-        .map((c) => `<tr id="po-${esc(c.id)}"><td><b>${esc(c.name)}</b><div>${scList([c.screen])}</div>${ownerTag(c.work)}${c.note ? `<div class="sub">${esc(c.note)}</div>` : ''}</td><td>${c.before !== undefined ? `<div class="old">${esc(c.before)}</div><div class="to">↓</div>` : '<div class="sub">（新增）</div>'}<div class="new">${esc(c.after)}</div></td><td>${c.when ? esc(refText(c.when)) : '—'}</td>${po.ports
-          .map((x) => `<td><span class="chg ${c.change[x]}">${COPY_CHANGE_LABEL[c.change[x]!]}</span>${c.keys[x] ? `<div><code>${esc(c.keys[x]!)}</code></div>` : '<div class="pend">key 待交付</div>'}</td>`)
-          .join('')}</tr>`)
-        .join('')}</tbody></table>`),
+      nav: R.workCopy,
+      body: wrap(R.workCopy, primary + reference, `<p>新增、改文案與待確認的項目列在前面。文案與 key 都不變的項目收在「沿用原 key」。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>「key 待交付」要列成待確認問題，交付後補上。</p>`),
     });
   }
 
   const missingKinds = SCENARIO_KINDS.filter((k) => !po.scenarios.some((x) => x.kind === k));
   const stagesOf = (id: string) => po.stages.filter((g) => g.scenarios.includes(id));
-  pages.push({
+  if (po.scenarios.length) pages.push({
     id: 'po-scenarios',
     nav: '共用測試情境',
-    body: wrap('共用測試情境', `<p class="sub">兩端用同一份假資料自測，Demo 也照它走。<br>一列是一個測試案例：照「準備的資料」做出畫面，要看到「預期看到」。</p>
+    body: wrap('共用測試情境', `
 ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missingKinds.map((k) => `<span class="tag gap">${SCENARIO_KIND_LABEL[k]}</span>`).join('')}</p>` : ''}
 <table class="cases"><thead><tr><th class="no">#</th><th>情境</th><th>準備的資料</th><th>預期看到</th><th>在哪些畫面驗</th><th>哪個階段跑</th></tr></thead><tbody>${po.scenarios
-      .map((x, i) => `<tr><td class="no">${i + 1}</td><td><b>${esc(x.name)}</b><div><span class="tag k">${SCENARIO_KIND_LABEL[x.kind]}</span></div></td><td>${p(x.data)}</td><td>${p(x.expect)}</td><td>${scList(x.screens)}</td><td>${stagesOf(x.id).map((g) => `<span class="ev ${g.evidence}">${esc(g.name)}</span>`).join(' ') || '<span class="sub">還沒排</span>'}</td></tr>`)
-      .join('')}</tbody></table>`),
+      .map((x, i) => `<tr id="po-${esc(x.id)}"><td class="no">${i + 1}</td><td><b>${esc(x.name)}</b><div><span class="tag k">${SCENARIO_KIND_LABEL[x.kind]}</span></div></td><td>${p(x.data)}</td><td>${p(x.expect)}</td><td>${scList(x.screens)}</td><td>${stagesOf(x.id).map((g) => `<span class="ev ${g.evidence}">${esc(g.name)}</span>`).join(' ') || '<span class="sub">還沒排</span>'}</td></tr>`)
+      .join('')}</tbody></table>`, `<p>兩端用同一份假資料自測，Demo 也照它走。<br>一列是一個測試案例：照「準備的資料」做出畫面，要看到「預期看到」。</p>`),
   });
 
-  pages.push({
+  if (po.stages.length) pages.push({
     id: 'po-stages',
     nav: '階段與驗收證據',
-    body: wrap('階段與驗收證據', `<p class="sub">由左到右是驗收的順序。<br>每一階段只證明它那一種證據；「不涵蓋」的部分要等後面的階段。</p>
+    body: wrap('階段與驗收證據', `
 <div class="stepper">${po.stages
-      .map((g, i) => `${i ? '<div class="step-arrow">→</div>' : ''}<div class="stage-card"><div class="sn">第 ${i + 1} 階段</div><div class="st">${esc(g.name)}</div><span class="ev ${g.evidence}">證據：${EVIDENCE_LABEL[g.evidence]}</span><div class="lbl">工作</div><div>${g.works.map((w) => `<span class="chip">${esc(workName(w))}</span>`).join('')}</div><div class="lbl">要跑的情境（${g.scenarios.length}）</div><div>${g.scenarios.map((x) => `<span class="chip">${esc(scenarioName(x))}</span>`).join('')}</div><div class="lbl">不涵蓋</div><div class="nc">${p(g.notCovered)}</div></div>`)
-      .join('')}</div>`),
+      .map((g, i) => `${i ? '<div class="step-arrow">→</div>' : ''}<div class="stage-card" id="po-${esc(g.id)}"><div class="sn">第 ${i + 1} 階段</div><div class="st">${esc(g.name)}</div><span class="ev ${g.evidence}">證據：${EVIDENCE_LABEL[g.evidence]}</span><div class="lbl">工作</div><div>${g.works.map((w) => `<span class="chip">${esc(workName(w))}</span>`).join('')}</div><div class="lbl">要跑的情境（${g.scenarios.length}）</div><div>${g.scenarios.map((x) => `<span class="chip">${esc(scenarioName(x))}</span>`).join('')}</div><div class="lbl">不涵蓋</div><div class="nc">${p(g.notCovered)}</div></div>`)
+      .join('')}</div>`, `<p>由左到右是驗收的順序。<br>每一階段只證明它那一種證據；「不涵蓋」的部分要等後面的階段。</p>`),
   });
 
   if (po.demo) {
@@ -719,11 +805,11 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
     pages.push({
       id: 'po-demo',
       nav: 'Demo 議程',
-      body: wrap('Demo 議程', `<p class="sub">Jira 的 Demo 子任務由這頁產生。<br>會後紀錄由人寫在 Jira 自動區塊的下方，同步不會覆蓋。</p>
+      body: wrap('Demo 議程', `
 <table class="narrow"><tbody><tr><th>時間</th><td>${esc(d.when)}</td></tr><tr><th>主持</th><td>${esc(d.host)}</td></tr><tr><th>展示</th><td>${esc(d.presenters)}</td></tr></tbody></table>
 <h3>展示順序</h3><ol class="steps">${d.order.map((o) => `<li><b>${esc(o.title)}</b>：${p(o.text)}${o.scenarios?.length ? `<div>${o.scenarios.map((x) => `<span class="chip">${esc(scenarioName(x))}</span>`).join('')}</div>` : ''}</li>`).join('')}</ol>
 <h3>會前準備</h3><table class="narrow"><tbody>${d.prep.map((x) => `<tr><th>${esc(x.title)}</th><td>${p(x.text)}</td></tr>`).join('')}</tbody></table>
-<h3>資料標示</h3><p class="sub">由階段產生：每一段註明用真資料還是假資料。</p><ul>${po.stages.map((g) => `<li><span class="ev ${g.evidence}">${EVIDENCE_LABEL[g.evidence]}</span> ${esc(g.name)}：${g.scenarios.map((x) => esc(scenarioName(x))).join('、')}</li>`).join('')}</ul>`),
+<h3>資料標示</h3><p class="sub">由階段產生：每一段註明用真資料還是假資料。</p><ul>${po.stages.map((g) => `<li><span class="ev ${g.evidence}">${EVIDENCE_LABEL[g.evidence]}</span> ${esc(g.name)}：${g.scenarios.map((x) => esc(scenarioName(x))).join('、')}</li>`).join('')}</ul>`, `<p>Jira 的 Demo 子任務由這頁產生。<br>會後紀錄由人寫在 Jira 自動區塊的下方，同步不會覆蓋。</p>`),
     });
   }
 
@@ -731,43 +817,117 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
     pages.push({
       id: 'po-backend',
       nav: '後端對照',
-      body: wrap('後端對照', `<p class="sub">每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p><table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}`),
+      body: wrap('後端對照', `<table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}`, `<p>每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p>`),
     });
   }
 
-  const byWork = (w?: string) => [
-    ...po.rules.filter((x) => x.work === w).map((x) => `規則：${x.title}`),
-    ...po.flows.filter((x) => x.work === w).map((x) => `流程：${x.name}（時序圖）`),
-    ...po.logic.filter((x) => x.work === w).map((x) => `邏輯：${x.name}`),
-    ...(w ? po.copy.filter((x) => x.work === w).map((x) => `文案：${x.name}`) : []),
-  ];
-  const subtasks: [string, string[]][] = [
-    ['開發計劃', ['範圍、決策頁、工作總覽', '核心前提與端口', '各端注意事項']],
-    ['內部驗收重點', ['共用測試情境', '階段與驗收證據']],
-    ['model／interface', ['資料模型（ER 圖、關係一覽、欄位表、列舉）', '畫面需要的資料、API', ...(po.backend ? ['後端對照'] : []), ...byWork(undefined)]],
-    ...plan.works.map((w): [string, string[]] => [`${w.id} ${w.name}`, ['卡片內容', ...byWork(w.id)]]),
-    ...(po.demo ? [['Demo 議程與會議紀錄', ['展示順序、會前準備、資料標示', '會後紀錄由人寫在自動區塊外']] as [string, string[]]] : []),
-    ['確認管理', ['待確認題目與狀態']],
-  ];
+  const subtasks = poSubtasks(plan);
   pages.push({
     id: 'po-jira',
     nav: 'Jira 子任務',
-    body: wrap('Jira 子任務', `<p class="sub">每列是一張 Jira 子任務，內容由腳本從計劃書產生，寫在自動區塊裡。<br>圖片上傳成附件；某張太長時再拆，不放留言。</p><table><thead><tr><th>子任務</th><th>放什麼</th></tr></thead><tbody>${subtasks.map(([t, items]) => `<tr><td><b>${esc(t)}</b></td><td>${items.map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>`),
+    body: wrap('Jira 子任務', `<table><thead><tr><th>子任務</th><th>放什麼</th></tr></thead><tbody>${subtasks.map(([t, items]) => `<tr><td><b>${t==='開發計劃'&&po.development?link('#development-plan',esc(t)):esc(t)}</b></td><td>${items.map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>`, `<p>每列是一張 Jira 子任務，內容由腳本從計劃書產生，寫在自動區塊裡。<br>圖片上傳成附件；某張太長時再拆，不放留言。</p>`),
   });
   return pages;
 }
 
-/** 工作卡頁要加的 PO 資訊：做在哪一端、歸這張卡的規格 */
-export function poWorkHtml(plan: Plan, w: Work): string {
+/** 這張工作卡會用到的 PO 內容：歸它的規則／流程／邏輯／文案，加上它的畫面用到的資料、API、注意事項與測試情境 */
+export function workPoScope(plan: Plan, w: Work) {
+  const po = plan.po as PoSection;
+  const screens = new Set(w.screens ?? []);
+  const touches = (ids: string[] | undefined) => (ids ?? []).some((x) => screens.has(x));
+  const flows = po.flows.filter((x) => x.work === w.id);
+  const data = po.dataNeeds.filter((d) => touches(d.screens));
+  const ents = new Set(data.flatMap((d) => d.entities));
+  const apis = [
+    ...new Set([
+      ...flows.flatMap((f) => f.steps.flatMap((st) => st.apis ?? [])),
+      ...(po.backend?.mappings ?? []).filter((m) => ents.has(m.field.split('.')[0])).map((m) => m.api),
+    ]),
+  ].filter((id) => plan.apis.some((a) => a.id === id));
+  const ports = new Set(w.ports ?? []);
+  return {
+    screens: po.screens.filter((x) => screens.has(x.id)),
+    rules: po.rules.filter((x) => x.work === w.id),
+    flows,
+    logic: po.logic.filter((x) => x.work === w.id),
+    copy: po.copy.filter((x) => x.work === w.id),
+    data,
+    apis,
+    notes: po.portNotes.filter((n) => ports.has(n.port) && (!n.screens?.length || touches(n.screens))),
+    scenarios: po.scenarios.filter((x) => touches(x.screens)),
+  };
+}
+
+/** Stage membership can prove a card association. A screen match alone is shared context. */
+export function projectWorkPo(plan: Plan, work: Work) {
+  const scope = workPoScope(plan, work);
+  const cases = plan.po!.scenarios.map(scenario => {
+    const stages = plan.po!.stages.filter(stage => stage.scenarios.includes(scenario.id));
+    const owners = new Set(stages.flatMap(stage => stage.works));
+    const coverage = stages.map(stage => stageCoverage(stage, scenario, plan.works).state);
+    const exclusive = owners.size === 1 && coverage.every(state => state === 'covered');
+    return { scenario, owners, exclusive, conflict: coverage.includes('conflict') };
+  });
+  const owned = cases.filter(c => c.exclusive && c.owners.has(work.id)).map(c => c.scenario);
+  const shared = cases.filter(c => !c.exclusive && !c.conflict &&
+    (!c.owners.size || c.owners.has(work.id)) &&
+    (scope.scenarios.includes(c.scenario) || (c.owners.has(work.id) && (!work.screens?.length || !c.scenario.screens.length)))
+  ).map(c => c.scenario);
+  return { ...scope, scenarios: [...owned, ...shared], owned, shared };
+}
+
+export function workPoSections(plan: Plan, work: Work, scope: ReturnType<typeof projectWorkPo>, opts: { inline: Inline; print: boolean }) {
+  const ctx = htmlCtx(plan, opts);
+  const { screenName } = lookup(plan);
+  const flows = scope.flows.map(f => {
+    // Also provides a readable, printable equivalent for long labels and interactive SVG actions.
+    const steps = f.steps.map(step => '<li><b>'+ACTOR_LABEL[step.from]+' → '+ACTOR_LABEL[step.to]+'</b> '+
+      ctx.p(step.text)+' '+(step.apis ?? []).map(id => ctx.chip(id)).join(' ')+'</li>').join('');
+    return '<article data-card-flow="'+esc(f.id)+'">'+ctx.flow(f,false,'h5',work.id)+
+      foldGroup('流程步驟（'+f.steps.length+' 筆）','<ol>'+steps+'</ol>',opts.print)+'</article>';
+  }).join('');
+  const logic = scope.logic.map(l => '<div data-card-logic="'+esc(l.id)+'">'+ctx.logic(l,false,'h5')+'</div>').join('');
+  const group = (label: string, count: number, body: string) => count ? '<h4>'+label+' <small>'+count+' 筆</small></h4>'+body : '';
+  const notes = scope.notes.map(n => '<div class="card-port-note"><span>'+PORT_LABEL[n.port]+' · '+NOTE_KIND_LABEL[n.kind]+'</span><div><b>'+
+    (n.screens?.length ? esc(n.screens.map(screenName).join('、'))+'（畫面共用）' : '此端共用')+'</b><div>'+ctx.p(n.text)+'</div></div></div>').join('');
+  const cases = scope.owned.map(c => '<tr data-card-case="'+esc(c.id)+'"><td>'+link('#po-'+c.id,esc(c.name))+
+    ' · '+SCENARIO_KIND_LABEL[c.kind]+'</td><td>'+ctx.p(c.data)+'</td><td>'+ctx.p(c.expect)+'</td></tr>').join('');
+  return {
+    process: group('關鍵流程',scope.flows.length,flows)+group('邏輯',scope.logic.length,logic),
+    notes: group('各端注意事項',scope.notes.length,notes),
+    tests: group('測試情境',scope.owned.length,cases ? '<table><thead><tr><th>情境</th><th>準備的資料</th><th>預期看到</th></tr></thead><tbody>'+cases+'</tbody></table>' : '')+
+      (scope.shared.length ? '<h4>共用測試情境</h4><p>'+scope.shared.map(c => link('#po-'+c.id,esc(c.name))).join('、')+'</p>' : ''),
+  };
+}
+
+/** 工作卡頁要加的 PO 資訊：做在哪一端、哪些畫面，以及這張卡要用的規格（摺疊；副本不帶 id，點「原處」回共用頁） */
+export function poWorkHtml(plan: Plan, w: Work, opts: { inline: Inline; print: boolean }): string {
   if (!plan.po) return '';
-  const po = plan.po;
-  const links = [
-    ...po.rules.filter((x) => x.work === w.id).map((x) => `<a href="#po-rules">規則：${esc(x.title)}</a>`),
-    ...po.flows.filter((x) => x.work === w.id).map((x) => `<a href="#po-flows">流程：${esc(x.name)}</a>`),
-    ...po.logic.filter((x) => x.work === w.id).map((x) => `<a href="#po-logic">邏輯：${esc(x.name)}</a>`),
-    ...po.copy.filter((x) => x.work === w.id).map((x) => `<a href="#po-copy">文案：${esc(x.name)}</a>`),
-  ];
-  return `<div class="po po-work"><p><b>做在：</b>${(w.ports ?? []).map((p) => `<span class="port ${p}">${PORT_LABEL[p]}</span>`).join('')}</p>${links.length ? `<p><b>這張卡的規格：</b>${links.join('、')}</p>` : ''}</div>`;
+  const { screenName } = lookup(plan);
+  const { p, chip, entRef, rule, flow, logic, copyTable, note, open } = htmlCtx(plan, opts);
+  const x = workPoScope(plan, w);
+  const copies = partitionCopy(x.copy, w.ports ?? []);
+  const box = (title: string, n: number, inner: string) => (n ? `${foldGroup(title+'（'+n+'）',inner,opts.print,{class:'pw'})}` : '');
+  const dataRows = x.data
+    .map((d) => `<tr><td>${link(`#po-${d.id}`, `<b>${esc(d.name)}</b>`)}<div class="sub">${p(d.meaning)}</div><div class="models">${d.entities.map(entRef).join('')}</div></td><td>${p(d.refresh)}</td><td>${p(d.onError)}</td></tr>`)
+    .join('');
+  const noteBlock = x.notes
+    .map((n) => `<div class="pw-note"><span class="port ${n.port}">${PORT_LABEL[n.port]}</span><span class="sub">${n.screens?.length ? n.screens.map((id) => esc(screenName(id))).join('、') : '整頁通用'}</span>${note(n)}</div>`)
+    .join('');
+  const scenarioRows = x.scenarios
+    .map((c) => `<tr><td>${link(`#po-${c.id}`, `<b>${esc(c.name)}</b>`)}<div><span class="tag k">${SCENARIO_KIND_LABEL[c.kind]}</span></div></td><td>${p(c.data)}</td><td>${p(c.expect)}</td></tr>`)
+    .join('');
+  return `<div class="po po-work"><p><b>做在：</b>${(w.ports ?? []).map((pt) => `<span class="port ${pt}">${PORT_LABEL[pt]}</span>`).join('')}${
+    x.screens.length ? `　<b>畫面：</b>${x.screens.map((sc) => `${link(`#po-${sc.id}`, esc(sc.name), {'class': 'chip'})}`).join('')}` : ''
+  }</p>
+${box('規則與負責端', x.rules.length, x.rules.map((r) => rule(r, false)).join(''))}
+${box('關鍵流程', x.flows.length, x.flows.map((f) => flow(f, false, 'h4')).join(''))}
+${box('邏輯', x.logic.length, x.logic.map((l) => logic(l, false, 'h4')).join(''))}
+${box(R.workCopy, copies.main.length, copyTable(copies.main, false))}
+${copies.reused.length ? foldGroup(copyReferenceTitle(copies.reused.length, !copies.main.length), copyTable(copies.reused, false, 'reuse'), opts.print, {class:'copy-reference'}) : ''}
+${box('資料與 API', x.data.length + x.apis.length, `${x.apis.length ? `<p><b>會用到的 API：</b>${x.apis.map((id) => chip(id)).join('')}</p>` : ''}${dataRows ? `<table><thead><tr><th>資料</th><th>更新與失效</th><th>取不到時</th></tr></thead><tbody>${dataRows}</tbody></table>` : ''}`)}
+${box('各端注意事項', x.notes.length, noteBlock)}
+${box('測試情境', x.scenarios.length, `<table class="cases"><thead><tr><th>情境</th><th>準備的資料</th><th>預期看到</th></tr></thead><tbody>${scenarioRows}</tbody></table>`)}</div>`;
 }
 
 /** API 快照彈窗：HTML 與腳本。print 模式不需要。 */
@@ -781,34 +941,223 @@ export function apiDialog(plan: Plan, snapshots: ApiSnapshots): string {
       }),
     ),
   ).replace(/</g, '\\u003c');
-  return `<dialog id="po-api-dlg" aria-labelledby="po-api-title"><header><div><b id="po-api-title"></b><div class="sub"><code id="po-api-path"></code></div></div><div class="acts"><a id="po-api-open" target="_blank" rel="noopener noreferrer">開啟原文件 ↗</a><button type="button" id="po-api-close" aria-label="關閉">✕</button></div></header><div class="hint" id="po-api-meta"></div><div id="po-api-body" class="snap"></div><div id="po-api-none" class="none"></div></dialog>
-<script>(${apiDialogScript.toString()})(${data});</script>`;
+  const tools = dialogTool('po-api-body','全部展開',{'data-fold':'open'})+dialogTool('po-api-body','全部收合',{'data-fold':'close'});
+  const title = '<b id="po-api-title"></b><div class="sub"><code id="po-api-path"></code></div>';
+  const body = '<div class="acts">'+tools+'<a id="po-api-open" hidden target="_blank" rel="noopener noreferrer">開啟原文件</a></div><div class="hint" id="po-api-meta"></div><div id="po-api-body" class="snap"></div><div id="po-api-none" class="none"></div>';
+  const toolbar = dialogTool('TREE','展開',{'data-jt':'open'})+dialogTool('TREE','收合',{'data-jt':'close'})+dialogTool('TREE','看原文',{'data-jt':'raw','aria-pressed':'false'});
+  return dialog('po-api-dlg',title,body,{'aria-labelledby':'po-api-title'},{id:'po-api-close'})+
+    `<script>(${apiDialogScript.toString()})(${data}, ${parseLooseJson.toString()}, ${jsonTreeHtml.toString()}, ${JSON.stringify(toolbar)});</script>`;
+}
+
+/** 寬鬆解析文件裡的 JSON 範例：容許 // 與 /* *\/ 註解、結尾多的逗號；不是 JSON 回 undefined。在瀏覽器也會執行，不能用外部變數。 */
+export function parseLooseJson(text: string): unknown {
+  const t = text.trim();
+  if (!/^[[{]/.test(t)) return undefined;
+  const tries = [t];
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < t.length; i += 1) {
+    const c = t[i];
+    if (inStr) {
+      out += c;
+      if (c === '\\') {
+        out += t[i + 1] ?? '';
+        i += 1;
+      } else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+    } else if (c === '/' && t[i + 1] === '/') {
+      while (i < t.length && t[i] !== '\n') i += 1;
+      out += '\n';
+    } else if (c === '/' && t[i + 1] === '*') {
+      i += 2;
+      while (i < t.length && !(t[i] === '*' && t[i + 1] === '/')) i += 1;
+      i += 1;
+    } else out += c;
+  }
+  tries.push(out.replace(/,(\s*[}\]])/g, '$1'));
+  for (const x of tries) {
+    try {
+      return JSON.parse(x) as unknown;
+    } catch {
+      /* 換下一種 */
+    }
+  }
+  return undefined;
+}
+
+/** JSON 值畫成可展開收合的樹（HTML）。前兩層預設展開。在瀏覽器也會執行，不能用外部變數。 */
+export function jsonTreeHtml(value: unknown, key?: string | number, depth = 0): string {
+  const e = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const k = key === undefined ? '' : typeof key === 'number' ? `<span class="ji">${key}</span>: ` : `<span class="jk">"${e(key)}"</span>: `;
+  if (value !== null && typeof value === 'object') {
+    const arr = Array.isArray(value);
+    const entries: [string | number, unknown][] = arr ? (value as unknown[]).map((v, i) => [i, v]) : Object.entries(value as Record<string, unknown>);
+    const [o, c] = arr ? ['[', ']'] : ['{', '}'];
+    if (!entries.length) return `<div class="jl">${k}<span class="jb">${o}${c}</span></div>`;
+    const count = `<span class="jc">${entries.length} ${arr ? '項' : '個欄位'}</span>`;
+    return `<details class="jn"${depth < 2 ? ' open' : ''}><summary>${k}<span class="jb">${o}</span>${count}</summary><div class="jch">${entries.map(([ck, cv]) => jsonTreeHtml(cv, ck, depth + 1)).join('')}</div><span class="jb">${c}</span></details>`;
+  }
+  const type = value === null ? 'null' : typeof value;
+  const text = typeof value === 'string' ? `"${e(value)}"` : e(String(value));
+  return `<div class="jl">${k}<span class="jv ${type}">${text}</span></div>`;
 }
 
 /** 在瀏覽器執行：點 [data-api] 開彈窗；各端注意事項的分類篩選 */
-function apiDialogScript(APIS: Record<string, { id: string; name: string; path: string; spec: string | null; snap: { html: string; capturedAt: string; sourceVersion: string } | null; stale: boolean }>): void {
+function apiDialogScript(
+  APIS: Record<string, { id: string; name: string; path: string; spec: string | null; snap: { html: string; capturedAt: string; sourceVersion: string } | null; stale: boolean }>,
+  looseJson: (text: string) => unknown,
+  jsonTree: (value: unknown) => string,
+  toolbar: string,
+): void {
   const dlg = document.getElementById('po-api-dlg') as HTMLDialogElement | null;
   if (!dlg) return;
+  /** 標題分段：每個標題和它下面的內容收進一個可摺疊的區塊；JSON 範例換成可展開的樹 */
+  const foldSource = (source: string) => {
+    // A balanced multiline example may still be invalid JSON. Fold original lines;
+    // never infer values, fix syntax, or feed display-only groups into contract checks.
+    if (!/^\s*[[{]/.test(source)) return null;
+    const tree = document.createElement('div');
+    const stack: { parent: HTMLElement; close: string }[] = [];
+    let parent: HTMLElement = tree;
+    for (const line of source.trim().split(/\r?\n/)) {
+      const start = line.match(/^\s*(?:"[^"]+"\s*:\s*)?([[{])\s*(?:\/\/.*)?$/);
+      if (start) {
+        const group = document.createElement('details');
+        group.className = 'jn';
+        group.open = stack.length < 2;
+        const summary = document.createElement('summary');
+        summary.textContent = line.trimStart();
+        const inside = document.createElement('div');
+        inside.className = 'jch';
+        parent.append(group);
+        group.append(summary,inside);
+        stack.push({parent, close:start[1]==='{'?'}':']'});
+        parent = inside;
+        continue;
+      }
+      const value = document.createElement('div');
+      value.textContent = line.trimStart();
+      parent.append(value);
+      const end = line.match(/^\s*([}\]])\s*,?\s*(?:\/\/.*)?$/);
+      if (end) {
+        const group = stack.pop();
+        if (!group || group.close !== end[1]) return null;
+        parent = group.parent;
+      }
+    }
+    return stack.length || !tree.querySelector('details') ? null : tree;
+  };
+  const enhance = (root: HTMLElement) => {
+    root.querySelectorAll('pre').forEach((pre,index) => {
+      const value = looseJson(pre.textContent ?? '');
+      const original = value === undefined ? foldSource(pre.textContent ?? '') : null;
+      if (!original && (value === null || typeof value !== 'object')) return;
+      const box = document.createElement('div');
+      box.className = 'jtree';
+      const id = 'api-tree-'+index;
+      box.innerHTML = '<div class="jbar">'+toolbar.replaceAll('TREE',id)+'</div><div id="'+id+'"><div class="jt">'+(original ? '' : jsonTree(value))+'</div></div>';
+      if (original) box.querySelector('.jt')!.append(original);
+      pre.replaceWith(box);
+      box.lastElementChild!.appendChild(pre);
+      pre.hidden = true;
+    });
+    // Some documents use key/value rows instead of section headings.
+    // Move the original nodes so examples and annotations survive even when JSON parsing fails.
+    const payload = /^(?:request|response|請求|回應|请求|响应)(?:\s*(?:body|params|parameters|headers?|example|範例|示例|參數|參數說明))?\s*[:：]?$/i;
+    for (const row of root.querySelectorAll('tr')) {
+      const [label, value] = Array.from(row.cells);
+      if (row.cells.length !== 2 || label.rowSpan !== 1 || value.rowSpan !== 1 ||
+          !payload.test(label.textContent?.trim() ?? '')) continue;
+      const fold = document.createElement('details');
+      fold.className = 'sec api-payload';
+      fold.open = true;
+      const summary = document.createElement('summary');
+      summary.append(...label.childNodes);
+      const content = document.createElement('div');
+      content.className = 'sec-body';
+      content.append(...value.childNodes);
+      fold.append(summary, content);
+      value.colSpan += label.colSpan;
+      label.remove();
+      value.append(fold);
+    }
+    const kids = [...root.childNodes];
+    let current: HTMLElement | null = null;
+    for (const node of kids) {
+      const el = node as HTMLElement;
+      const m = el.tagName ? /^H([1-6])$/.exec(el.tagName) : null;
+      if (m || (el?.tagName === 'P' && payload.test(el.textContent?.trim() ?? ''))) {
+        const det = document.createElement('details');
+        det.className = m ? 'sec lv' + m[1] : 'sec api-payload';
+        det.open = true;
+        const sum = document.createElement('summary');
+        sum.appendChild(el.cloneNode(true));
+        det.appendChild(sum);
+        root.insertBefore(det, el);
+        el.remove();
+        current = document.createElement('div');
+        current.className = 'sec-body';
+        det.appendChild(current);
+      } else if (current) current.appendChild(node);
+    }
+  };
+  dlg.addEventListener('click', (ev) => {
+    const b = (ev.target as Element | null)?.closest?.('button[data-fold],button[data-jt]');
+    if (!b) return;
+    const fold = b.getAttribute('data-fold');
+    if (fold) dlg.querySelectorAll<HTMLDetailsElement>('#po-api-body details').forEach((d) => (d.open = fold === 'open'));
+    const jt = b.getAttribute('data-jt');
+    const box = b.closest('.jtree');
+    if (jt && box) {
+      if (jt === 'raw') {
+        const pre = box.querySelector('pre') as HTMLElement;
+        const tree = box.querySelector('.jt') as HTMLElement;
+        pre.hidden = !pre.hidden;
+        tree.hidden = !pre.hidden;
+        b.setAttribute('aria-pressed',String(!pre.hidden));
+        b.textContent = pre.hidden ? '看原文' : '看樹狀';
+      } else box.querySelectorAll<HTMLDetailsElement>('details.jn').forEach((d) => (d.open = jt === 'open'));
+    }
+  });
   const body = document.getElementById('po-api-body') as HTMLElement;
   const meta = document.getElementById('po-api-meta') as HTMLElement;
   const none = document.getElementById('po-api-none') as HTMLElement;
   const link = document.getElementById('po-api-open') as HTMLAnchorElement;
+  for (const graphic of document.querySelectorAll<SVGElement>('svg [data-api]')) {
+    graphic.setAttribute('tabindex','0');
+    graphic.setAttribute('role','button');
+    graphic.setAttribute('aria-haspopup','dialog');
+    graphic.setAttribute('aria-controls',dlg.id);
+    graphic.addEventListener('keydown',event=>{
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      graphic.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+    });
+  }
   document.addEventListener('click', (ev) => {
     const target = ev.target as Element | null;
     const t = target?.closest?.('[data-api]');
     if (t) {
       const a = APIS[t.getAttribute('data-api') ?? ''];
       if (!a) return;
+      ev.preventDefault();
       (document.getElementById('po-api-title') as HTMLElement).textContent = `${a.id} ${a.name}`;
       (document.getElementById('po-api-path') as HTMLElement).textContent = a.path;
       link.hidden = !a.spec;
       if (a.spec) link.href = a.spec;
       if (a.snap) {
         body.innerHTML = a.snap.html;
+        enhance(body);
         body.hidden = false;
         none.hidden = true;
         meta.hidden = false;
-        meta.textContent = `快照：擷取於 ${a.snap.capturedAt}｜原文件第 ${a.snap.sourceVersion} 版。後端改了文件要重新擷取，最新內容以原文件為準。`;
+        const days = Math.floor((Date.now() - Date.parse(a.snap.capturedAt)) / 86_400_000);
+        meta.textContent = `快照：擷取於 ${a.snap.capturedAt.slice(0, 16).replace('T', ' ')}｜原文件第 ${a.snap.sourceVersion} 版。${days >= 7 ? `已經 ${days} 天沒更新，後端可能改過；` : ''}最新內容以原文件為準。`;
+        meta.classList.toggle('old', days >= 7);
       } else {
         body.hidden = true;
         body.innerHTML = '';
@@ -816,17 +1165,27 @@ function apiDialogScript(APIS: Record<string, { id: string; name: string; path: 
         none.hidden = false;
         none.textContent = !a.spec ? '這支 API 還沒有後端文件連結。' : a.stale ? '後端文件連結換了，舊快照已不適用，要重新擷取；可以先用右上角開啟原文件。' : '還沒擷取快照；可以先用右上角開啟原文件。';
       }
+      t.setAttribute('aria-expanded','true');
+      dlg.addEventListener('close',()=>{t.setAttribute('aria-expanded','false');(t as HTMLElement).focus({preventScroll:true});},{once:true});
+      for (const tool of dlg.querySelectorAll<HTMLButtonElement>('[data-fold]')) {
+        tool.hidden = !body.querySelector('details');
+      }
       dlg.showModal();
+      body.scrollTop = 0;
       return;
     }
     const f = target?.closest?.('.po .filter button');
     if (f) {
       const box = f.parentElement as HTMLElement;
-      box.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === f));
+      box.querySelectorAll('button').forEach(b=>{b.classList.toggle('on',b===f); b.setAttribute('aria-pressed',String(b===f));});
       const k = f.getAttribute('data-kind');
       box.parentElement?.querySelectorAll<HTMLElement>('.note').forEach((n) => {
         n.hidden = k !== 'all' && n.getAttribute('data-kind') !== k;
       });
+      const rows = box.parentElement?.querySelectorAll<HTMLTableRowElement>('.notes tbody tr') ?? [];
+      for (const row of rows) row.hidden = !row.querySelector('.note:not([hidden])');
+      const empty = box.parentElement?.querySelector<HTMLElement>('.filter-empty');
+      if(empty) empty.hidden = [...rows].some(row=>!row.hidden);
     }
   });
   (document.getElementById('po-api-close') as HTMLElement).addEventListener('click', () => dlg.close());
@@ -836,68 +1195,109 @@ function apiDialogScript(APIS: Record<string, { id: string; name: string; path: 
 }
 
 /** ER 圖與時序圖的樣式：HTML 和單獨輸出的 SVG 共用 */
-const DIAGRAM_CSS = `svg .rel{fill:none;stroke:#6b7480;stroke-width:1.5}svg .mk{fill:none;stroke:#1f2328;stroke-width:1.6}
-svg.po-er .box{fill:#fff;stroke:#b8c0c9}svg.po-er .head{fill:#e7f3ec}
-svg.po-er .nm{font-weight:700;font-size:14.5px;fill:#1f2328}svg.po-er .cd{font:12.5px ui-monospace,Menlo,monospace;fill:#5b636e}
-svg.po-er .f{font:12.5px ui-monospace,Menlo,monospace;fill:#1f2328}svg.po-er .t{font:12px ui-monospace,Menlo,monospace;fill:#7d8590}
-svg.po-er .sep{stroke:#eef0f2}svg.po-er .req{fill:#1f2328}svg.po-er .opt{fill:#fff;stroke:#8b949e;stroke-width:1.5}
-svg.po-er .band{fill:#f6efcf}svg.po-er .bandt{font-size:12px;fill:#7a5c00}
-svg.po-er .src{font-size:12.5px;fill:#1c4fb0;cursor:pointer;text-decoration:underline}
-svg.po-er .pill{fill:#fff;stroke:#d0d7de}svg.po-er .rl{font-size:12px;fill:#5b636e}
-svg.po-seq .actor{fill:#e7f3ec;stroke:#b8c0c9}svg.po-seq .an{font-size:13.5px;font-weight:700}svg.po-seq .life{stroke:#c4cbd3;stroke-dasharray:4 4}
-svg.po-seq .msg{stroke:#5b636e;stroke-width:1.4}svg.po-seq .msg.back{stroke-dasharray:5 3}svg.po-seq .mt{font-size:13px;fill:#1f2328}
-svg .apichip{cursor:pointer}svg .apichip rect{fill:#e8eefc;stroke:#9db4e8}svg .apichip text{font:12px ui-monospace,Menlo,monospace;fill:#1c4fb0}`;
+const DIAGRAM_CSS = `svg .rel{fill:none;stroke:var(--muted);stroke-width:1.5}svg .mk{fill:none;stroke:var(--ink);stroke-width:1.6}
+svg.po-er .box{fill:var(--paper);stroke:var(--line)}svg.po-er .head{fill:var(--soft)}
+svg.po-er .nm{font-weight:var(--bold);font-size:14.5px;fill:var(--ink)}svg.po-er .cd{font:var(--small) ui-monospace,Menlo,monospace;fill:var(--muted)}
+svg.po-er .f{font:var(--small) ui-monospace,Menlo,monospace;fill:var(--ink)}svg.po-er .t{font:var(--small) ui-monospace,Menlo,monospace;fill:var(--muted)}
+svg.po-er .sep{stroke:var(--soft)}svg.po-er .req{fill:var(--ink)}svg.po-er .opt{fill:var(--paper);stroke:var(--muted);stroke-width:1.5}
+svg.po-er .band{fill:var(--line)}svg.po-er .bandt{font-size:var(--small);fill:var(--act)}
+svg.po-er .src{font-size:var(--small);fill:var(--muted);cursor:pointer;text-decoration:underline}
+svg.po-er .pill{fill:var(--paper);stroke:var(--line)}svg.po-er .rl{font-size:var(--small);fill:var(--muted)}
+svg.po-seq .actor{fill:var(--soft);stroke:var(--line)}svg.po-seq .an{font-size:var(--small);font-weight:var(--bold)}svg.po-seq .life{stroke:var(--line);stroke-dasharray:4 4}
+svg.po-seq .msg{stroke:var(--muted);stroke-width:1.4}svg.po-seq .msg.back{stroke-dasharray:5 3}svg.po-seq .mt{font-size:var(--small);fill:var(--ink)}
+svg .apichip{cursor:pointer}svg .apichip rect{fill:var(--soft);stroke:var(--line)}svg .apichip text{font:var(--small) ui-monospace,Menlo,monospace;fill:var(--muted)}`;
 
 export const PO_CSS = `
-.po{--blue:#1c4fb0;--err:#cf222e}
-.po .sub{color:var(--muted);font-size:13px}.po .warn{color:var(--warn)}
-.po .lbl{font-size:12px;color:var(--muted);font-weight:600;margin:10px 0 4px}
-.po .zh{color:var(--muted);font-size:13px;margin-left:6px}
-.po code.big{font-size:14px;font-weight:600}
-.po .chip{display:inline-block;font-size:12.5px;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:0 9px;margin:2px 4px 2px 0;white-space:nowrap}
-.po .pmark{font-size:12px;border-radius:4px;padding:1px 6px;margin-right:6px;background:#eef1f4}.po .pmark.done{background:#dcf2e6;color:#135c40}.po .pmark.open{background:#fde2e1;color:#9a1c16}.po .pmark.suggest{background:#e8eefc;color:var(--blue)}
-.po .tag{display:inline-block;font-size:12px;border-radius:4px;padding:0 6px;margin-right:6px;background:#e8eefc;color:var(--blue);white-space:nowrap}
-.po .tag.special{background:#fde9d7;color:#8a4300}.po .tag.diff{background:#f1e6fb;color:#5b2a86}.po .tag.reuse{background:#dcf2e6;color:#135c40}.po .tag.risk{background:#fde2e1;color:#9a1c16}.po .tag.k{background:#eef1f4;color:var(--muted)}.po .tag.gap{background:#fff4f3;color:var(--err);border:1px solid #f0b4b0}
-.po .owner{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600}.po .owner.fe{background:#dcf2e6;color:#135c40}.po .owner.be{background:#e8eefc;color:var(--blue)}.po .owner.both{background:#f1e6fb;color:#5b2a86}
-.po .own{display:inline-block;font-size:12px;font-weight:400;color:#5b4a9e;background:#f3f0ff;border-radius:10px;padding:1px 8px;margin-left:6px}
-.po .work{font-size:13px;font-weight:600}.po .work.build{color:var(--accent)}.po .work.verify{color:var(--blue)}.po .work.none{color:var(--muted)}
-.po .port{display:inline-block;font-size:12px;border-radius:4px;padding:0 6px;margin:1px 4px 1px 0}.po .port.web{background:#dcf2e6;color:#135c40}.po .port.app{background:#e8eefc;color:var(--blue)}
-.po .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}.po .pcard{border:1px solid var(--line);border-radius:8px;padding:12px 14px}.po .pcard .ch{margin-bottom:6px}
+.po-work details.pw{border:1px solid var(--line,var(--line));border-radius:8px;margin:var(--s2) 0;padding:0 var(--s3)}.po-work details.pw>summary{cursor:pointer;padding:var(--s2) 0;font-weight:var(--medium)}.po-work .pw-body{padding:0 0 var(--s2)}.po-work a.chip{text-decoration:none}.po .home{font-size:var(--small);font-weight:var(--normal);margin-left:var(--s1)}.po-work .pw-note{display:grid;grid-template-columns:auto auto 1fr;gap:var(--s1);align-items:start;margin:var(--s1) 0}.po-work .pw-note .note{margin:0}
+.po{--blue:var(--muted);--err:var(--act)}
+.po .sub{color:var(--muted);font-size:var(--small)}.po .warn{color:var(--warn)}
+.po .lbl{font-size:var(--small);color:var(--muted);font-weight:var(--medium);margin:var(--s2) 0 var(--s1)}
+.po .zh{color:var(--muted);font-size:var(--small);margin-left:var(--s1)}
+.po code.big{font-size:var(--small);font-weight:var(--medium)}
+.po .chip{display:inline-block;font-size:var(--small);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:0 var(--s2);margin:var(--s1) var(--s1) var(--s1) 0;white-space:nowrap}
+.po .pmark{font-size:var(--small);border-radius:4px;padding:var(--s1) var(--s1);margin-right:var(--s1);background:var(--soft)}.po .pmark.done{background:var(--line);color:var(--ok)}.po .pmark.open{background:var(--soft);color:var(--act)}.po .pmark.suggest{background:var(--soft);color:var(--blue)}
+.po .tag{display:inline-block;font-size:var(--small);border-radius:4px;padding:0 var(--s1);margin-right:var(--s1);background:var(--soft);color:var(--blue);white-space:nowrap}
+.po .tag.special{background:var(--soft);color:var(--act)}.po .tag.diff{background:var(--soft);color:var(--ask)}.po .tag.reuse{background:var(--line);color:var(--ok)}.po .tag.risk{background:var(--soft);color:var(--act)}.po .tag.k{background:var(--soft);color:var(--muted)}.po .tag.gap{background:var(--soft);color:var(--err);border:1px solid var(--line)}
+.po .owner{font-size:var(--small);border-radius:999px;padding:var(--s1) var(--s2);font-weight:var(--medium)}.po .owner.fe{background:var(--line);color:var(--ok)}.po .owner.be{background:var(--soft);color:var(--blue)}.po .owner.both{background:var(--soft);color:var(--ask)}
+.po .own{display:inline-block;font-size:var(--small);font-weight:var(--normal);color:var(--ask);background:var(--soft);border-radius:10px;padding:var(--s1) var(--s2);margin-left:var(--s1)}
+.po .work{font-size:var(--small);font-weight:var(--medium)}.po .work.build{color:var(--accent)}.po .work.verify{color:var(--blue)}.po .work.none{color:var(--muted)}
+.po .port{display:inline-block;font-size:var(--small);border-radius:4px;padding:0 var(--s1);margin:var(--s1) var(--s1) var(--s1) 0}.po .port.web{background:var(--line);color:var(--ok)}.po .port.app{background:var(--soft);color:var(--blue)}
+.po .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--s3)}.po .pcard{border:1px solid var(--line);border-radius:8px;padding:var(--s3) var(--s3)}.po .pcard .ch{margin-bottom:var(--s1)}
 .po table.narrow{width:auto;min-width:min(560px,100%)}
-.po tr.v td{background:#fdfbf1}.po tr.vh td{background:#f6efcf;font-size:13px;color:#7a5c00}
-.po .scroll{overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fcfdfd}
-.po .howto{background:#f4f8ff;border:1px solid #cbd9f5;border-radius:8px;padding:6px 16px 8px;margin-bottom:14px}.po .howto summary{font-weight:600}.po .howto li{margin:6px 0}
-.po .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 2px;vertical-align:1px}.po .dot.req{background:#1f2328}.po .dot.opt{border:1.5px solid #8b949e}
-.po .models{margin-top:4px}.po .models .zh{margin-right:10px}
-.po .rules{display:grid;gap:16px}.po .rule{border:1px solid var(--line);border-radius:10px;padding:14px 18px}
-.po .rule header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:16px;margin-bottom:8px}
-.po .stmt{background:var(--soft);border-left:3px solid var(--accent);padding:8px 12px;border-radius:0 6px 6px 0}
-.po table.decision,.po table.extable{width:auto;min-width:min(480px,100%);margin-top:8px}.po table.decision th{background:#e7f3ec}
-.po .basis{margin-top:10px}.po .basis .lbl{display:inline;margin-right:8px}.po .fref{display:inline-block;margin:2px 14px 2px 0}
-.po .logic{border:1px solid var(--line);border-radius:10px;padding:4px 18px 12px;margin-bottom:16px}
-.po .io{display:grid;grid-template-columns:1fr 1fr;gap:16px;background:var(--soft);border-radius:8px;padding:4px 12px 10px}.po .io .fref{display:block}
-.po ol.steps{padding-left:22px;margin-top:0}.po ol.steps li{margin:4px 0}
-.po pre{background:#0f1720;color:#e6edf3;border-radius:8px;padding:14px 16px;font-size:13px;line-height:1.6;overflow:auto}
-.po .filter{margin:6px 0 10px}.po .filter button{font:inherit;font-size:13px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:2px 12px;margin-right:6px;cursor:pointer}.po .filter button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
-.po table.notes td{width:45%}.po table.notes td:first-child{width:10%;white-space:nowrap}.po .note{display:flex;gap:4px;margin:0 0 10px}.po .note .tag{margin-top:3px;flex:none}.po .note[hidden]{display:none}
-.po table.copy .old{color:var(--muted);text-decoration:line-through}.po table.copy .to{color:var(--muted);font-size:12px}.po table.copy .new{font-weight:600}.po .chg{font-size:12px;border-radius:4px;padding:1px 6px;background:#eef1f4}.po .chg.change{background:#fff4dc;color:#8a5a00}.po .chg.new{background:#e6f4ea;color:#1e6b3a}.po .pend{color:var(--err);font-size:13px}
-.po table.cases .no{width:28px;color:var(--muted);text-align:center}.po table.cases .ev{display:inline-block;margin:0 4px 4px 0}
-.po .gapline{font-size:14px}
-.po .stepper{display:flex;align-items:stretch;gap:8px;overflow:auto}.po .step-arrow{align-self:center;font-size:26px;color:var(--muted)}
-.po .stage-card{flex:1;min-width:260px;border:1px solid var(--line);border-radius:10px;padding:12px 16px}.po .stage-card .sn{font-size:12px;color:var(--muted)}.po .stage-card .st{font-size:17px;font-weight:700;margin-bottom:6px}
-.po .ev{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600;background:#eef1f4}.po .ev.mock{background:#fff1d6;color:#8a5a00}.po .ev.real{background:#dcf2e6;color:#135c40}.po .ev.ui{background:#e8eefc;color:var(--blue)}
+.po tr.v td{background:var(--soft)}.po tr.vh td{background:var(--line);font-size:var(--small);color:var(--act)}
+.po .scroll{overflow:auto;border:1px solid var(--line);border-radius:8px;padding:var(--s2);background:var(--soft)}
+.po .howto{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:var(--s1) var(--s4) var(--s2);margin-bottom:var(--s3)}.po .howto summary{font-weight:var(--medium)}.po .howto li{margin:var(--s1) 0}
+.po .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 var(--s1) 0 var(--s1);vertical-align:1px}.po .dot.req{background:var(--ink)}.po .dot.opt{border:1.5px solid var(--muted)}
+.po .models{margin-top:var(--s1)}.po .models .zh{margin-right:var(--s2)}
+.po .rules{display:grid;gap:var(--s4)}.po .rule{border:1px solid var(--line);border-radius:10px;padding:var(--s3) var(--s4)}
+.po .rule header{display:flex;justify-content:space-between;align-items:center;gap:var(--s2);flex-wrap:wrap;font-size:var(--body);margin-bottom:var(--s2)}
+.po .stmt{background:var(--soft);border-left:3px solid var(--accent);padding:var(--s2) var(--s3);border-radius:0 6px 6px 0}
+.po table.decision,.po table.extable{width:auto;min-width:min(480px,100%);margin-top:var(--s2)}.po table.decision th{background:var(--soft)}
+.po .field-basis{margin-top:var(--s2)}.po .field-basis .lbl{display:inline;margin-right:var(--s2)}.po .fref{display:inline-block;margin:var(--s1) var(--s3) var(--s1) 0}
+.po .logic{border:1px solid var(--line);border-radius:10px;padding:var(--s1) var(--s4) var(--s3);margin-bottom:var(--s4)}
+.po .io{display:grid;grid-template-columns:1fr 1fr;gap:var(--s4);background:var(--soft);border-radius:8px;padding:var(--s1) var(--s3) var(--s2)}.po .io .fref{display:block}
+.po ol.steps{padding-left:var(--s6);margin-top:0}.po ol.steps li{margin:var(--s1) 0}
+.po pre{background:var(--ink);color:var(--soft);border-radius:8px;padding:var(--s3) var(--s4);font-size:var(--small);line-height:1.6;overflow:auto}
+.po .filter{margin:var(--s1) 0 var(--s2)}.po .filter button{font:inherit;font-size:var(--small);border:1px solid var(--line);background:var(--paper);border-radius:999px;padding:var(--s1) var(--s3);margin-right:var(--s1);cursor:pointer}.po .filter button.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.po table.notes td{width:45%}.po table.notes td:first-child{width:10%;white-space:nowrap}.po .note{display:flex;align-items:flex-start;gap:var(--s1);margin:0 0 var(--s2)}.po .note .tag{margin-top:var(--s1);flex:none;line-height:20px}.po .note[hidden]{display:none}
+@media(min-width:801px){.po table.copy th:first-child{width:32%}}
+.po table.copy .old{color:var(--muted);text-decoration:line-through}.po table.copy .to{color:var(--muted);font-size:var(--small)}.po table.copy .new{font-weight:var(--medium)}.po .chg{font-size:var(--small);border-radius:4px;padding:var(--s1) var(--s1);background:var(--soft)}.po .chg.change{background:var(--soft);color:var(--act)}.po .chg.new{background:var(--soft);color:var(--ok)}.po .pend{color:var(--err);font-size:var(--small)}
+.po table.cases .no{width:28px;color:var(--muted);text-align:center}.po table.cases .ev{display:inline-block;margin:0 var(--s1) var(--s1) 0}
+.po .gapline{font-size:var(--small)}
+.po .stepper{display:flex;align-items:stretch;gap:var(--s2);overflow:auto}.po .step-arrow{align-self:center;font-size:var(--page);color:var(--muted)}
+.po .stage-card{flex:1;min-width:260px;border:1px solid var(--line);border-radius:10px;padding:var(--s3) var(--s4)}.po .stage-card .sn{font-size:var(--small);color:var(--muted)}.po .stage-card .st{font-size:var(--body);font-weight:var(--bold);margin-bottom:var(--s1)}
+.po .ev{font-size:var(--small);border-radius:999px;padding:var(--s1) var(--s2);font-weight:var(--medium);background:var(--soft)}.po .ev.mock{background:var(--soft);color:var(--act)}.po .ev.real{background:var(--line);color:var(--ok)}.po .ev.ui{background:var(--soft);color:var(--blue)}
 .po .nc{color:var(--warn)}
-.po .gaps li{display:flex;gap:4px;margin:8px 0}
-.po-work{border:1px dashed var(--line);border-radius:8px;padding:2px 14px;margin:8px 0 12px}
-button.api-chip{font-family:inherit;font-size:12.5px;line-height:1.4;color:#1c4fb0;background:#eef3fd;border:1px solid #c5d4f3;border-radius:999px;padding:1px 10px;margin:2px 4px 2px 0;cursor:pointer;white-space:nowrap}button.api-chip:hover{background:#dde8fb}button.api-chip .ext{margin-left:3px;font-size:11px}
+.po .gaps li{display:flex;align-items:flex-start;gap:var(--s1);margin:var(--s2) 0}.po .gaps li .tag{flex:none;margin-top:var(--s1)}
+.po-work{border:1px dashed var(--line);border-radius:8px;padding:var(--s1) var(--s3);margin:var(--s2) 0 var(--s3)}
+button.api-chip{font-family:inherit;font-size:var(--small);line-height:1.4;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:var(--s1) var(--s2);margin:var(--s1) var(--s1) var(--s1) 0;cursor:pointer;white-space:nowrap}button.api-chip:hover{background:var(--soft)}button.api-chip .ext{margin-left:var(--s1);font-size:var(--small)}
+.js a.api-chip[data-api]::after{content:none}
 ${DIAGRAM_CSS}
-dialog#po-api-dlg{width:min(1100px,92vw);height:min(760px,88vh);padding:0;border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.25);flex-direction:column}
-dialog#po-api-dlg[open]{display:flex}dialog#po-api-dlg::backdrop{background:rgba(15,23,32,.45)}
-dialog#po-api-dlg header{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line)}
-dialog#po-api-dlg .acts{display:flex;gap:14px;align-items:center}dialog#po-api-dlg .acts a{color:#1c4fb0;font-size:14px}dialog#po-api-dlg .acts a[hidden]{display:none}
-dialog#po-api-dlg .acts button{font-size:18px;border:0;background:none;cursor:pointer;color:var(--muted)}
-dialog#po-api-dlg .hint{font-size:12px;color:var(--muted);padding:4px 18px;background:var(--soft)}
-dialog#po-api-dlg .snap{flex:1;overflow:auto;padding:8px 24px 24px}dialog#po-api-dlg [hidden]{display:none}
-dialog#po-api-dlg .snap .img{color:var(--muted);font-size:13px}dialog#po-api-dlg .none{padding:40px;text-align:center;color:var(--muted)}
+dialog#po-api-dlg{width:min(var(--dialog),calc(100vw - var(--s8)));max-height:85vh;padding:0;flex-direction:column;overflow:hidden}
+dialog#po-api-dlg[open]{display:flex}
+dialog#po-api-dlg>header{align-items:flex-start;margin:0;padding:var(--s4) var(--s6);border-bottom:var(--hairline) solid var(--line)}
+dialog#po-api-dlg header .sub{margin-block-start:var(--s1);font-weight:var(--normal)}
+dialog#po-api-dlg .acts{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);align-items:center;padding:var(--s2) var(--s6)}
+dialog#po-api-dlg .acts a{font-size:var(--small)}dialog#po-api-dlg .acts a[hidden]{display:none}
+dialog#po-api-dlg .acts [hidden]{display:none}
+dialog#po-api-dlg .api-payload>summary p{display:inline;margin:0}
+dialog#po-api-dlg .snap table{table-layout:fixed}
+dialog#po-api-dlg .snap td{overflow-wrap:anywhere}
+dialog#po-api-dlg .api-payload pre{white-space:pre-wrap;overflow-wrap:anywhere}
+svg [data-api]:focus-visible{outline:2px solid var(--link)}
+dialog#po-api-dlg .acts button{font-size:var(--small)}
+dialog#po-api-dlg .hint{font-size:var(--small);color:var(--muted);padding:0 var(--s6) var(--s2)}
+dialog#po-api-dlg .snap{min-height:0;overflow:auto;padding:0 var(--s6) var(--s6)}dialog#po-api-dlg .hint.old{color:var(--act)}
+dialog#po-api-dlg details.sec{margin:0;padding:0;border:0;border-bottom:var(--hairline) solid var(--line);border-radius:0;background:transparent}
+dialog#po-api-dlg details.sec>summary,dialog#po-api-dlg details.sec[open]>summary{padding:var(--s3) 0;margin:0;border:0;color:var(--ink);cursor:pointer;list-style:none}
+dialog#po-api-dlg details.sec>summary::before{content:'▸';color:var(--muted);margin-right:var(--s2);display:inline-block}dialog#po-api-dlg details.sec[open]>summary::before{content:'▾'}dialog#po-api-dlg details.sec>summary>*{display:inline;margin:0}
+dialog#po-api-dlg .sec-body{padding:0 0 var(--s4) var(--s4)}
+dialog#po-api-dlg .jtree{border:1px solid var(--line);border-radius:8px;margin:var(--s2) 0;background:var(--soft)}dialog#po-api-dlg .jbar{display:flex;gap:var(--s2);padding:var(--s1) var(--s2);border-bottom:1px solid var(--line)}dialog#po-api-dlg .jbar button{font-size:var(--small);border:0;background:none;color:var(--muted);cursor:pointer}dialog#po-api-dlg .jt{font:12.5px/1.6 ui-monospace,Menlo,monospace;padding:var(--s1) var(--s2)}dialog#po-api-dlg .jtree pre{margin:0;padding:var(--s2) var(--s2)}
+dialog#po-api-dlg details.jn{border:0;padding:0;margin:0;background:none;border-radius:0}dialog#po-api-dlg .jn>summary{cursor:pointer;padding:0;font-weight:var(--normal);list-style:revert}dialog#po-api-dlg .jch{padding-left:var(--s4);border-left:1px dashed var(--line);margin-left:var(--s1)}dialog#po-api-dlg .jk{color:var(--ask)}dialog#po-api-dlg .ji{color:var(--muted)}dialog#po-api-dlg .jc{color:var(--muted);font-size:var(--small);margin-left:var(--s1)}dialog#po-api-dlg details.jn[open]>summary .jc{display:none}dialog#po-api-dlg .jv.string{color:var(--ok)}dialog#po-api-dlg .jv.number{color:var(--muted)}dialog#po-api-dlg .jv.boolean,dialog#po-api-dlg .jv.null{color:var(--act)}dialog#po-api-dlg [hidden]{display:none}
+dialog#po-api-dlg .snap .img{color:var(--muted);font-size:var(--small)}dialog#po-api-dlg .none{padding:var(--s8);text-align:center;color:var(--muted)}
+.po .rule,.po .cards>*{min-width:0}
+@media(max-width:760px){
+.page .po .io,.page .po .rules{grid-template-columns:minmax(0,1fr)}
+.page .po .stepper{max-width:100%}
+.page .po .fref{max-width:100%;white-space:normal}
+}
 @media (max-width:720px){.po .io{grid-template-columns:1fr}.po table.notes td,.po table.notes td:first-child{width:auto}}
 `;
+
+export function poSubtasks(plan:Plan):[string,string[]][] {
+  const po=plan.po!;
+  const byWork = (w?: string) => [
+    ...po.rules.filter((x) => x.work === w).map((x) => `規則：${x.title}`),
+    ...po.flows.filter((x) => x.work === w).map((x) => `流程：${x.name}（時序圖）`),
+    ...po.logic.filter((x) => x.work === w).map((x) => `邏輯：${x.name}`),
+    ...(w ? po.copy.filter((x) => x.work === w).map((x) => `文案：${x.name}`) : []),
+  ];
+  return [
+    ['開發計劃', [...(po.development ? ['開發計畫、里程碑與 Demo 安排'] : []),'範圍、決策頁、工作總覽', '核心前提與端口', '各端注意事項']],
+    ['內部驗收重點', ['共用測試情境', '階段與驗收證據']],
+    ['model／interface', ['資料模型（ER 圖、關係一覽、欄位表、列舉）', '畫面需要的資料、API', ...(po.backend ? ['後端對照'] : []), ...byWork(undefined)]],
+    ...plan.works.map((w): [string, string[]] => [`${w.id} ${w.name}`, ['卡片內容', ...byWork(w.id)]]),
+    ...(po.demo ? [['Demo 議程與會議紀錄', ['展示順序、會前準備、資料標示', '會後紀錄由人寫在自動區塊外']] as [string, string[]]] : []),
+    ['確認管理', ['待確認題目與狀態']],
+  ];
+}

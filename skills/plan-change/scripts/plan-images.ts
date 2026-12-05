@@ -5,12 +5,13 @@
  * 同一份計畫裡 Figma 設計稿版本不一致、版本未知、或同一張圖用在多張工作卡，給警告。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, normalize } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import type { Device, Figure, Plan, PlanIssue } from './plan-schema.ts';
 import { DEVICES, DEVICE_LABEL } from './plan-schema.ts';
 
-export const MANIFEST_FILE = 'images.json';
+import { loadManifest, manifestPath } from './plan-files.ts';
+export { loadManifest, MANIFEST_FILE } from './plan-files.ts';
 export const ORIGINS = ['figma', 'spec', 'capture', 'other'] as const;
 export type Origin = (typeof ORIGINS)[number];
 const ORIGIN_LABEL: Record<Origin, string> = { figma: 'Figma', spec: '規格附圖', capture: '畫面截圖', other: '其他' };
@@ -35,16 +36,11 @@ export const UNKNOWN_VERSION = 'unknown';
 
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-export function loadManifest(dir: string): ImageEntry[] {
-  const path = join(dir, MANIFEST_FILE);
-  return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as ImageEntry[]) : [];
-}
-
 /**
  * 登記一張圖；檔案要在計畫旁，裝置與來源用固定詞彙。
  * 已登記過：內容與登記資料都一樣就沿用；有任何不同要給 replace 理由，否則擋下，避免把別人查過的版本改掉。
  */
-export function addImage(dir: string, input: Omit<ImageEntry, 'sha256' | 'history'>, replace?: string): ImageEntry {
+export function addImage(dir: string, input: Omit<ImageEntry, 'sha256' | 'history'>, replace?: string, file?: string): ImageEntry {
   if (!input.file || isAbsolute(input.file) || normalize(input.file).startsWith('..')) throw new Error('--file 要是計畫旁的相對路徑');
   const path = join(dir, input.file);
   if (!existsSync(path)) throw new Error(`找不到檔案：${input.file}`);
@@ -52,7 +48,9 @@ export function addImage(dir: string, input: Omit<ImageEntry, 'sha256' | 'histor
   if (!DEVICES.includes(input.device)) throw new Error(`--device 只能是 ${DEVICES.join('、')}`);
   if (!ORIGINS.includes(input.origin)) throw new Error(`--origin 只能是 ${ORIGINS.join('、')}`);
   if (!input.version?.trim()) throw new Error('--version 不能空白；不知道就寫 unknown');
-  const existing = loadManifest(dir).find((e) => e.file === input.file);
+  const output = manifestPath(dir, file);
+  const images = existsSync(output) ? loadManifest(dir, file) : [];
+  const existing = images.find((e) => e.file === input.file);
   // 沒給 --source 時沿用既有登記的來源
   const source = input.source ?? existing?.source;
   const entry: ImageEntry = { ...input, ...(source ? { source } : {}), screen: input.screen.trim(), version: input.version.trim(), sha256: sha256(path) };
@@ -65,10 +63,11 @@ export function addImage(dir: string, input: Omit<ImageEntry, 'sha256' | 'histor
     const { history = [], ...previous } = existing;
     entry.history = [{ ...previous, reason: replace.trim() }, ...history];
   }
-  const list = loadManifest(dir).filter((e) => e.file !== input.file);
+  const list = images.filter((e) => e.file !== input.file);
   list.push(entry);
   list.sort((a, b) => a.file.localeCompare(b.file));
-  writeFileSync(join(dir, MANIFEST_FILE), `${JSON.stringify(list, null, 2)}\n`);
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, `${JSON.stringify(list, null, 2)}\n`);
   return entry;
 }
 

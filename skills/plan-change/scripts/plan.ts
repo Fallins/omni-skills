@@ -1,7 +1,14 @@
+import {checkWorkResources} from './plan-work-resources.ts';
+import {developmentProblems, developmentReceiptProblems} from './plan-development.ts';
+import {poSubtasks} from './plan-po-render.ts';
+export {completeAnalysisProblems,developmentBasis,developmentProblems,developmentReceiptProblems,plannedTeams} from './plan-development.ts';
+export {poSubtasks} from './plan-po-render.ts';
+import { browserCheck, uiCheck } from './plan-ui-check.ts';
 /**
  * 完整版計畫的入口。模型只寫 plan.json；這支腳本檢查並產出 Markdown、分頁 HTML，必要時加 PDF。
  *
- *   node plan.ts validate <plan.json>
+ *   node plan.ts ui-check <html> [--browser]
+  node plan.ts validate <plan.json>
  *   node plan.ts render <plan.json> [--pdf]
  *   node plan.ts image add <plan.json> --file <相對路徑> --screen <畫面> --device mobile|pc|tablet|fold
  *                          --origin figma|spec|capture|other --version <版本> [--source <連結或節點>] [--replace <理由>]
@@ -10,17 +17,22 @@
  * 輸出放在 plan.json 旁邊，檔名相同、副檔名不同。同名檔已存在、但不是本腳本產生的（沒有產出標記），一律拒絕，不覆寫。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMain, lintPlan } from './lint-plan.ts';
-import { checkCoverage, checkQuotes } from './plan-coverage.ts';
+import { checkCoverage, checkLedger, checkQuotes, checkSections, checkTraces, loadIndex, loadLedgerRules } from './plan-coverage.ts';
+import {planJsonPath} from './plan-files.ts';
+import {isDeepStrictEqual} from 'node:util';
+import {resolveLedger} from './plan-coverage.ts';
+import type {RuleUpdates} from './plan-schema.ts';
 import type { Origin } from './plan-images.ts';
 import { addImage, checkImages, loadManifest } from './plan-images.ts';
 import { checkApiSnapshots, checkPo, loadApiSnapshots } from './plan-po.ts';
-import { GENERATED_MARK, renderHtml, renderMarkdown } from './plan-render.ts';
-import type { Device, Plan, PlanIssue } from './plan-schema.ts';
-import { validatePlan } from './plan-schema.ts';
+import { GENERATED_MARK, renderHtml, renderMarkdown, reviewImageFiles } from './plan-render.ts';
+import type { Device, Plan, PlanIssue, SpecRule } from './plan-schema.ts';
+import { isRuleImage, validatePlan } from './plan-schema.ts';
 
 export interface CheckResult {
   ok: boolean;
@@ -34,6 +46,30 @@ export interface RenderResult extends CheckResult {
   files: string[];
 }
 
+function reviewRecord(plan:Plan, dir:string, rules:SpecRule[]):RuleUpdates | undefined {
+  if (!plan.coverage?.updates) return;
+  const record = JSON.parse(readFileSync(planJsonPath(dir,plan.coverage.updates,'規則更新紀錄'),'utf8')).ruleUpdates as RuleUpdates;
+  if (!Array.isArray(record?.changes) || !Array.isArray(record.versions)) throw new Error('規則更新紀錄格式不符');
+  if (record.versions.some(v => typeof v?.doc !== 'string' || typeof v.title !== 'string'))
+    throw new Error('規則更新紀錄缺少來源版本');
+  const current = new Map(rules.map(rule=>[rule.id,rule]));
+  // Reader labels and link resolution can change when an unrelated source is refreshed.
+  const source = (rule?: SpecRule) => rule && [rule.id, rule.doc, rule.heading, rule.parent, rule.hash, rule.text, rule.media ?? []];
+  const ledger = resolveLedger(rules,plan.ledger ?? []).entries;
+  const ids=new Set<string>();
+  for (const change of record.changes) {
+    if (!change || !/^S[1-9]\d*-\d{4,}$/.test(change.id) || ids.has(change.id) ||
+        !['added','changed','removed'].includes(change.kind) || !Number.isFinite(Date.parse(change.reviewedAt ?? '')) ||
+        !!change.before !== (change.kind!=='added') || !!change.after !== (change.kind!=='removed'))
+      throw new Error('缺少複核或更新紀錄格式不符：'+change?.id);
+    ids.add(change.id);
+    if (change.before && (!change.before.rule?.text || !change.before.conclusion?.status)) throw new Error('缺少原規則或原結論：'+change.id);
+    if (change.after ? !isDeepStrictEqual(source(change.after.rule),source(current.get(change.id))) || !isDeepStrictEqual(change.after.conclusion,ledger.get(change.id)) : current.has(change.id))
+      throw new Error('規則或結論與複核紀錄不符：'+change.id);
+  }
+  return record;
+}
+
 export function loadPlan(path: string): Plan {
   return JSON.parse(readFileSync(path, 'utf8')) as Plan;
 }
@@ -42,8 +78,10 @@ export function loadPlan(path: string): Plan {
  * 檢查 plan.json：欄位、圖片清單、涵蓋檢查，以及產出的 Markdown 排版。
  * 有 po（共用規格）時另跑 PO 檢查；排版檢查只看完整版本身，PO 欄位的長度與格式由 plan-po.ts 把關。
  */
-export function checkPlan(path: string): CheckResult {
-  return checkPlanData(loadPlan(path), dirname(resolve(path)));
+export function checkPlan(path: string, beforeDevelopment=false): CheckResult {
+  const plan=loadPlan(path);
+  if(beforeDevelopment && plan.po)delete plan.po.development;
+  return checkPlanData(plan, dirname(resolve(path)));
 }
 
 /**
@@ -53,16 +91,39 @@ export function checkPlan(path: string): CheckResult {
 export function checkPlanData(plan: Plan, dir: string): CheckResult {
   const fieldErrors = validatePlan(plan, dir);
   if (fieldErrors.length) return { ok: false, errors: fieldErrors, warnings: [], coverageTotal: 0 };
-  const manifest = loadManifest(dir);
+  if(plan.po?.development!==undefined){
+    const problems=developmentProblems(plan,poSubtasks(plan).map(([name])=>name));
+    if(!problems.length)problems.push(...developmentReceiptProblems(plan,dir));
+    if(problems.length)return {ok:false,errors:problems.map(message=>({path:'po.development',message})),warnings:[],coverageTotal:0};
+  }
+  let rules: SpecRule[] = [];
+  if (plan.ledger !== undefined) {
+    try { rules = loadLedgerRules(plan, dir); }
+    catch (e) { return { ok: false, errors: [{ path: 'rules', message: (e as Error).message }], warnings: [], coverageTotal: 0 }; }
+  }
+  try { reviewRecord(plan,dir,rules); }
+  catch (e) { return {ok:false,errors:[{path:'coverage.updates',message:(e as Error).message}],warnings:[],coverageTotal:0}; }
+  let apiSnapshots;
+  try { apiSnapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots); }
+  catch (error) { return {ok:false,errors:[{path:'apiSnapshots',message:(error as Error).message}],warnings:[],coverageTotal:0}; }
+  const resourceWarnings: PlanIssue[] = [];
+  const resources = checkWorkResources(plan, rules, dir, resourceWarnings, apiSnapshots);
+  if (resources.length) return { ok: false, errors: resources, warnings: resourceWarnings, coverageTotal: 0 };
+  const ledger = plan.ledger === undefined ? { errors: [], warnings: [] } : checkLedger(plan, rules);
+  const manifest = loadManifest(dir, plan.imageManifest);
   const images = checkImages(plan, dir, manifest);
-  const markdown = renderMarkdown(plan, { manifest });
+  const markdown = renderMarkdown(plan, { manifest, rules });
   const coverage = checkCoverage(plan, dir, markdown);
-  const lint = lintPlan(renderMarkdown(plan, { manifest, forLint: true }), 'full', { allowIds: true });
+  const lint = lintPlan(renderMarkdown(plan, { manifest, rules, forLint: true }), 'full', {
+    allowIds: true,
+    hasReviewImage: () => plan.ledger !== undefined && reviewImageFiles(plan, rules, manifest).some(src => !!readReviewImage(dir, src)),
+  });
   const po = checkPo(plan, { manifest }).warnings;
-  const snapshots = checkApiSnapshots(plan.apis, loadApiSnapshots(dir, plan.ticket));
+  const snapshots = checkApiSnapshots(plan.apis, apiSnapshots);
   const asIssue = (f: { line: number; rule: string; message: string }): PlanIssue => ({ path: `輸出的 Markdown 第 ${f.line} 行`, message: `${f.rule}：${f.message}` });
-  const errors = [...images.errors, ...coverage.errors, ...checkQuotes(plan, dir), ...lint.errors.map(asIssue)];
-  const warnings = [...images.warnings, ...coverage.warnings, ...lint.warnings.map(asIssue), ...po, ...snapshots];
+  const traces = checkTraces(plan, dir, rules);
+  const errors = [...ledger.errors, ...images.errors, ...coverage.errors, ...checkQuotes(plan, dir), ...checkSections(plan, dir), ...traces.errors, ...lint.errors.map(asIssue)];
+  const warnings = [...ledger.warnings, ...images.warnings, ...coverage.warnings, ...traces.warnings, ...lint.warnings.map(asIssue), ...po, ...snapshots, ...resourceWarnings];
   return { ok: errors.length === 0, errors, warnings, coverageTotal: coverage.total };
 }
 
@@ -89,29 +150,67 @@ export function findCompressor(target: 'html' | 'print' = 'html'): Compressor | 
     : (path) => ({ data: run([path, '-strip', '-background', 'white', '-flatten', '-quality', String(IMAGE_QUALITY), 'jpeg:-']), type: 'image/jpeg' });
 }
 
+/** 規格附圖經過外部文件匯入；只接受檔頭與副檔名一致的點陣圖。 */
+function rasterHeader(bytes: Buffer, type: string): boolean {
+  if (type === 'image/png') return bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  if (type === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (type === 'image/gif') return ['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6));
+  return type === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+}
+
+function readReviewImage(dir: string, src: string): {path: string; bytes: Buffer} | undefined {
+  if (!isRuleImage(src)) return;
+  try {
+    const path = realpathSync(join(dir, src));
+    if (!isRuleImage(relative(realpathSync(dir), path)) || !statSync(path).isFile()) return;
+    const bytes = readFileSync(path);
+    if (rasterHeader(bytes, IMAGE_TYPES[extname(src).toLowerCase()])) return {path, bytes};
+  } catch {
+    // 無法讀取的來源圖在規格對照顯示缺圖。
+  }
+}
+
 /**
  * 把計畫旁的圖片換成 data URI，HTML 單檔就看得到圖（預覽器常用 srcdoc 載入，相對路徑會失效）。
  * 有 compress 時，PNG／JPEG 先壓縮再內嵌，轉完比較大就用原檔。
  */
-export function embedImage(dir: string, compress?: Compressor): (src: string) => string {
+export function embedImage(dir: string, compress?: Compressor): (src: string, rasterOnly?: boolean) => string {
   const cache = new Map<string, string>();
-  return (src) => {
+  return (src, rasterOnly = false) => {
+    if (rasterOnly && !isRuleImage(src)) return '';
     const ext = extname(src).toLowerCase();
     const type = IMAGE_TYPES[ext];
     if (!type) return src;
-    const hit = cache.get(src);
+    const cacheKey = (rasterOnly ? 'raster:' : 'image:') + src;
+    const hit = cache.get(cacheKey);
     if (hit) return hit;
-    const original = readFileSync(join(dir, src));
+    let path = join(dir, src);
+    let original: Buffer;
+    if (rasterOnly) {
+      const image = readReviewImage(dir, src);
+      if (!image) return '';
+      path = image.path;
+      original = image.bytes;
+    } else {
+      original = readFileSync(path);
+    }
     let small: { data: Buffer; type: string } | undefined;
     try {
-      small = compress && COMPRESSIBLE.has(ext) ? compress(join(dir, src)) : undefined;
+      small = compress && COMPRESSIBLE.has(ext) ? compress(path) : undefined;
     } catch {
       // 轉不了（檔案壞掉或格式不支援）就用原檔
     }
     const uri = small && small.data.length < original.length ? `data:${small.type};base64,${small.data.toString('base64')}` : `data:${type};base64,${original.toString('base64')}`;
-    cache.set(src, uri);
+    cache.set(cacheKey, uri);
     return uri;
   };
+}
+
+/**
+ * 印 PDF 用的瀏覽器 session。帶上輸出路徑的短雜湊：兩份計畫同時印 PDF 時（例如不同 clone 跑同一張單），不會共用、互相關掉同一個 session。
+ */
+export function pdfSession(base: string): string {
+  return `plan-pdf-${createHash('sha256').update(resolve(base)).digest('hex').slice(0, 8)}`;
 }
 
 export function renderPlan(
@@ -122,7 +221,7 @@ export function renderPlan(
   if (!check.ok) return { ...check, files: [] };
   const plan = loadPlan(path);
   const dir = dirname(resolve(path));
-  const manifest = loadManifest(dir);
+  const manifest = loadManifest(dir, plan.imageManifest);
   const base = join(dir, basename(path).replace(/\.json$/, ''));
   const files = [`${base}.md`, `${base}.html`];
   const foreign = files.filter((f) => existsSync(f) && !readFileSync(f, 'utf8').includes(GENERATED_MARK));
@@ -132,18 +231,34 @@ export function renderPlan(
     const errors = foreign.map((f) => ({ path: f, message: '同名檔已存在且不是 plan.ts 產生的；換一個 plan.json 檔名，或先自行移開' }));
     return { ...check, ok: false, errors, files: [] };
   }
-  writeFileSync(files[0], renderMarkdown(plan, { manifest }));
+  const rules = plan.ledger ? loadLedgerRules(plan, dir) : undefined;
+  plan.ruleUpdates = reviewRecord(plan,dir,rules ?? []);
+  const markdown = renderMarkdown(plan, { manifest, rules, resourceWarnings:check.warnings, planHref: encodeURIComponent(basename(files[1])) });
+  const docs = plan.coverage && (plan.ledger || plan.coverage.sections)
+    ? [...plan.coverage.sources, ...(plan.coverage.linked ?? [])]
+    : undefined;
+  const texts = docs && Object.fromEntries(docs.map((src) => [src, readFileSync(join(dir, src), 'utf8')]));
+  const coverage = texts && {
+    texts, markdown, index: loadIndex(plan, dir),
+    sourceHashes: Object.fromEntries(Object.entries(texts).map(([src, text]) => [src, createHash('sha256').update(text).digest('hex')])),
+  };
   // null 表示刻意不壓縮（測試用）；沒指定就找 ImageMagick
   const compress = opts.compress === null ? undefined : (opts.compress ?? findCompressor());
   const image = embedImage(dir, compress);
   const notes = opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
-  const snapshots = loadApiSnapshots(dir, plan.ticket);
-  writeFileSync(files[1], renderHtml(plan, { image, manifest, snapshots }));
-  if (opts.pdf) {
+  const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
+  const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, resourceWarnings:check.warnings });
+  const printCompress = opts.pdf && opts.printCompress !== null ? (opts.printCompress ?? (compress ? findCompressor('print') : undefined)) : undefined;
+  const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,resourceWarnings:check.warnings }) : undefined;
+  const violations = [html, ...(printed ? [printed] : [])].flatMap((candidate,i) =>
+    uiCheck(candidate, {print: i === 1}).map(issue => ({...issue, path:(i?'print':'html')+'#'+issue.page+' '+issue.selector,message:issue.rule+' · '+issue.text})));
+  if (violations.length) return {...check,ok:false,errors:violations,files:[]};
+  writeFileSync(files[0], markdown);
+  writeFileSync(files[1], html);
+  if (printed !== undefined) {
     const printPath = `${base}.print.html`;
-    const printCompress = opts.printCompress === null ? undefined : (opts.printCompress ?? (compress ? findCompressor('print') : undefined));
-    writeFileSync(printPath, renderHtml(plan, { print: true, image: embedImage(dir, printCompress), manifest }));
-    const browser = opts.browser ?? ((args: string[]) => void execFileSync('agent-browser', ['--session', 'plan-pdf', ...args], { stdio: 'ignore', timeout: 120_000 }));
+    writeFileSync(printPath, printed);
+    const browser = opts.browser ?? ((args: string[]) => void execFileSync('agent-browser', ['--session', pdfSession(base), ...args], { stdio: 'ignore', timeout: 120_000 }));
     try {
       browser(['open', pathToFileURL(printPath).href]);
       browser(['wait', '1500']);
@@ -174,6 +289,7 @@ export function parseFlags(args: string[]): Record<string, string> {
 }
 
 const USAGE = `用法：
+  node plan.ts ui-check <html> [--browser]
   node plan.ts validate <plan.json>
   node plan.ts render <plan.json> [--pdf]
   node plan.ts image add <plan.json> --file <相對路徑> --screen <畫面> --device mobile|pc|tablet|fold --origin figma|spec|capture|other --version <版本> [--source <連結或節點>] [--replace <理由>]
@@ -192,7 +308,7 @@ function main(): void {
         origin: flags.origin as Origin,
         version: flags.version,
         ...(flags.source ? { source: flags.source } : {}),
-      }, flags.replace);
+      }, flags.replace, loadPlan(rest[1]).imageManifest);
       print({ ok: true, entry });
     } catch (error) {
       print({ ok: false, error: (error as Error).message });
@@ -201,13 +317,20 @@ function main(): void {
     return;
   }
   const file = rest[0];
+  if (command==='ui-check' && file && (rest.length===1 || (rest.length===2 && rest[1]==='--browser'))) {
+    const issues=uiCheck(readFileSync(file,'utf8'));
+    if(rest[1]==='--browser') issues.push(...browserCheck(file));
+    print(issues);
+    process.exitCode = issues.length ? 1 : 0;
+    return;
+  }
   if (!file || (command !== 'validate' && command !== 'render')) {
     process.stderr.write(USAGE);
     process.exit(2);
   }
   const result = command === 'validate' ? checkPlan(file) : renderPlan(file, { pdf: rest.includes('--pdf') });
   print(result);
-  process.exit(result.ok ? 0 : 1);
+  process.exitCode = result.ok ? 0 : 1;
 }
 
 if (isMain(import.meta.url)) main();

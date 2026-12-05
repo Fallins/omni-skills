@@ -9,7 +9,7 @@ export function poFixtureDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'plan-po-'));
   mkdirSync(join(dir, 'img'));
   writeFileSync(join(dir, 'img', 'checkin.png'), 'png');
-  writeFileSync(join(dir, 'guide.md'), '# guide');
+  writeFileSync(join(dir, 'guide.md'), '# guide\n\n## 連續天數\n只計算數字，沒有文案。\n');
   addImage(dir, { file: 'img/checkin.png', screen: '簽到頁', device: 'mobile', origin: 'figma', version: '7' });
   return dir;
 }
@@ -32,6 +32,11 @@ export function poPlan(): Plan {
       {
         id: 'T1',
         name: '簽到頁',
+        resourceReview: {translations:['K1'], apis:[
+          {id:'#1',use:'讀取本週清單',fields:['data.list[].dayIndex']},
+          {id:'#2',use:'送出簽到',fields:['day']},
+          {id:'#3',use:'接收簽到結果',fields:['status']},
+        ]},
         stars: 3,
         summary: '讓玩家每天簽到領獎勵。',
         owner: '前端活動。',
@@ -41,6 +46,7 @@ export function poPlan(): Plan {
         blockedBy: ['Q1'],
         dependsOn: [],
         ports: ['web', 'app'],
+        screens: ['S1', 'S2'],
         figure: { images: [{ src: 'img/checkin.png', alt: '簽到頁設計稿', device: 'mobile' }], missing: [{ device: 'pc', reason: 'PC 沿用手機版型' }], caption: '設計稿第 7 版。' },
         keyPoints: [{ text: '簽到後按鈕變成不可點。' }],
         acceptance: ['簽到後重新整理，按鈕維持不可點。'],
@@ -50,6 +56,7 @@ export function poPlan(): Plan {
       {
         id: 'T2',
         name: '連續天數',
+        resourceReview:{translations:{reason:'此卡只計算連續天數。',source:'guide.md',quote:'只計算數字，沒有文案。'},apis:[{id:'#1',use:'比對簽到日期',fields:['data.list[].dayIndex']}]},
         stars: 2,
         summary: '顯示連續簽到天數。',
         owner: '前端活動。',
@@ -59,6 +66,7 @@ export function poPlan(): Plan {
         blockedBy: [],
         dependsOn: [],
         ports: ['web'],
+        screens: ['S1'],
         keyPoints: [{ text: '中斷就從零算。' }],
         acceptance: ['中斷一天後顯示 1。'],
         risk: '跨日時間要用伺服器時間。',
@@ -163,7 +171,7 @@ export function poPlan(): Plan {
         { port: 'app', kind: 'special', text: '獎勵用原生提示，不做彈窗。', screens: ['S2'] },
       ],
       copy: [
-        { id: 'K1', work: 'T1', screen: 'S1', name: '簽到按鈕', after: '簽到領 {amount}', change: { web: 'new', app: 'new' }, keys: { web: 'checkin.button', app: 'checkin_button' }, keyStatus: 'ready' },
+        { id: 'K1', work: 'T1', screen: 'S1', name: '簽到按鈕', when:'開啟本日簽到頁時', after: '簽到領 {amount}', change: { web: 'new', app: 'new' }, keys: { web: 'checkin.button', app: 'checkin_button' }, keyStatus: 'ready' },
       ],
       scenarios: [
         { id: 'X1', name: '第一天簽到', kind: 'normal', data: '本週都未簽。', screens: ['S1', 'S2'], expect: '簽到後跳出獎勵。' },

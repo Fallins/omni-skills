@@ -138,7 +138,7 @@ test('internal ids are only allowed in the id appendix', () => {
 });
 
 test('anchor links and ordinary words are not mistaken for ids', () => {
-  assert.deepEqual(errorsOf(FULL.replace('導錯會進不去首頁。', '見[決策頁](#1-決策頁)；GMT-4、E2E、IN-1364、v27 都不是代號。'), 'full'), []);
+  assert.deepEqual(errorsOf(FULL.replace('導錯會進不去首頁。', '見[決策頁](#1-決策頁)；GMT-4、E2E、DEMO-42、v27 都不是代號。'), 'full'), []);
 });
 
 test('full plans need every section in order and complete work cards', () => {

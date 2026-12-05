@@ -7,8 +7,8 @@
  * 代號前綴（正文不寫代號，只放在固定欄位，和 T／Q／R／# 相同）：
  *   S 畫面、M 資料模型、D 資料需求、B 規則、F 流程、L 邏輯、X 測試情境、G 階段、K 文案
  */
+import { planJsonPath } from './plan-files.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { ABS_PATH_RE, idsIn } from './lint-plan.ts';
 import type { ImageEntry } from './plan-images.ts';
 
@@ -185,6 +185,17 @@ export interface PoCopy {
   note?: string;
 }
 
+// Keep every reviewed ID. Only unchanged, delivered keys on all relevant ports are reference material.
+export function partitionCopy(items: PoCopy[], ports: Port[], unverified: (id: string) => boolean = () => false) {
+  const main: PoCopy[] = [], reused: PoCopy[] = [];
+  for (const item of items) {
+    const reference = item.keyStatus === 'ready' && item.before === item.after && ports.length > 0 &&
+      ports.every(p => item.change[p] === 'reuse' && !!item.keys[p]?.trim()) && !unverified(item.id);
+    (reference ? reused : main).push(item);
+  }
+  return { main, reused };
+}
+
 export interface PoDemo {
   when: string;
   host: string;
@@ -202,6 +213,7 @@ export interface PoBackend {
 }
 
 export interface PoSection {
+  development?: import('./plan-development.ts').Development;
   ports: Port[];
   premises: PoPremise[];
   screens: PoScreen[];
@@ -268,6 +280,10 @@ export const PO_WARNING_CODES = {
   'copy-placeholder-mismatch': 'fix',
   'copy-empty': 'fix',
   'scenario-missing': 'fix',
+  'note-all-screens': 'fix',
+  'stage-screens-unverified': 'fix',
+  'api-field-unverified': 'ask',
+  'copy-owner-unverified': 'ask',
   'stage-no-real': 'fix',
   'snapshot-missing': 'snapshot',
   'snapshot-stale': 'snapshot',
@@ -277,7 +293,7 @@ export const warningId = (w: { code?: string; subject?: string }) => (w.code ? `
 
 export interface PoCheckPlan {
   ticket?: string;
-  works?: { id: string; ports?: Port[] }[];
+  works?: { id: string; ports?: Port[]; screens?: string[] }[];
   apis?: { id: string; name: string; method?: string; spec?: string }[];
   po?: PoSection;
 }
@@ -294,11 +310,15 @@ export type ApiSnapshots = Record<string, ApiSnapshot>;
 
 export const snapshotFileName = (ticket: string) => `${ticket.toLowerCase()}-api-snapshots.json`;
 
-/** 讀快照檔；沒有檔案回空物件，格式不對的那筆略過。 */
-export function loadApiSnapshots(dir: string, ticket: string): ApiSnapshots {
-  const file = join(dir, snapshotFileName(ticket));
-  if (!existsSync(file)) return {};
+/** 預設檔不存在時回傳空物件；明示版本化路徑時，必須能讀取指定檔。 */
+export function loadApiSnapshots(dir: string, ticket: string, snapshotFile?: string): ApiSnapshots {
+  const file = planJsonPath(dir, snapshotFile ?? snapshotFileName(ticket), 'API 快照');
+  if (!existsSync(file)) {
+    if (snapshotFile !== undefined) throw new Error('找不到指定的 API 快照');
+    return {};
+  }
   const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Partial<ApiSnapshot>>;
+  if (snapshotFile !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new Error('指定的 API 快照格式不符');
   const out: ApiSnapshots = {};
   for (const [id, s] of Object.entries(raw ?? {})) {
     if (typeof s?.spec === 'string' && typeof s.html === 'string' && typeof s.capturedAt === 'string' && typeof s.sourceVersion === 'string') {
@@ -344,6 +364,15 @@ export function cleanSnapshot(html: string): string {
     .replace(/\u0000IMG\u0000/g, '<span class="img">［圖片，請到原文件看］</span>')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+export function stageCoverage(stage: PoStage, scenario: PoScenario, works: NonNullable<PoCheckPlan['works']>) {
+  const members = (stage.works ?? []).map(id => works.find(work => work.id === id)?.screens);
+  const covered = new Set(members.flat());
+  const missing = (scenario.screens ?? []).filter(screen => !covered.has(screen));
+  if (scenario.screens?.length && !missing.length) return { state: 'covered', missing } as const;
+  const unknown = !scenario.screens?.length || !members.length || members.some(screens => !screens?.length);
+  return { state: unknown ? 'unverified' : 'conflict', missing } as const;
 }
 
 /**
@@ -445,6 +474,17 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
   (plan.works ?? []).forEach((w, i) => {
     if (!Array.isArray(w.ports) || !w.ports.length) return err(`works[${i}].ports`, '有 PO 篇幅時，每張工作卡都要寫做在哪一端（web、app）');
     w.ports.forEach((p) => !ports.includes(p) && err(`works[${i}].ports`, `${p} 不是 PO 負責的端`));
+  });
+  // 工作卡：有 po 時每張都要寫做哪些畫面；要改程式的畫面都要有卡負責
+  const screenIds = new Set(screensList.map((x) => x?.id));
+  (plan.works ?? []).forEach((w, i) => {
+    if (!Array.isArray(w.screens)) return err(`works[${i}].screens`, '有 PO 篇幅時，每張工作卡都要寫做哪些畫面（po.screens 的代號）；整合或串接類沒有畫面就填 []');
+    w.screens.forEach((id) => !screenIds.has(id) && err(`works[${i}].screens`, `畫面 ${id} 不存在`));
+  });
+  screensList.forEach((sc, i) => {
+    const needs = ports.filter((p) => sc?.ports?.[p] && sc.ports[p]!.work !== 'none');
+    if (!needs.length) return;
+    if (!(plan.works ?? []).some((w) => w.screens?.includes(sc.id))) err(`po.screens[${i}]`, `畫面「${sc?.name}」要改程式，但沒有任何工作卡的 screens 包含它`);
   });
 
   premises.forEach((p, i) => {
@@ -595,6 +635,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
   for (const p of ports) if (!portNotes.some((n) => n?.port === p)) err('po.portNotes', `${PORT_LABEL[p]} 沒有任何注意事項；沒有特殊處理也要寫一條說明`);
   portNotes.forEach((n, i) => {
     const at = `po.portNotes[${i}]`;
+    if (screensList.length > 1 && n?.screens?.length && screensList.every((sc) => n.screens!.includes(sc?.id))) warn(`${at}.screens`, '這條注意事項列了全部畫面；整頁通用的事項 screens 留空，才不會在每個畫面重複出現', 'note-all-screens', `${n.port}.${i + 1}`);
     if (!ports.includes(n?.port)) err(`${at}.port`, `${n?.port} 不是 PO 負責的端`);
     oneOf(`${at}.kind`, n?.kind, NOTE_KINDS);
     text(`${at}.text`, n?.text);
@@ -645,7 +686,15 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     text(`${at}.notCovered`, g?.notCovered);
     oneOf(`${at}.evidence`, g?.evidence, EVIDENCE);
     arr(`${at}.works`, g?.works).forEach((w) => workRef(`${at}.works`, w, false));
-    arr(`${at}.scenarios`, g?.scenarios).forEach((x) => !scenarioIds.has(x) && err(`${at}.scenarios`, `情境 ${x} 不存在`));
+    for (const id of arr(`${at}.scenarios`, g?.scenarios)) {
+      const scenario = scenarios.find(s => s?.id === id);
+      if (!scenario) { err(`${at}.scenarios`, `情境 ${id} 不存在`); continue; }
+      if (!Array.isArray(g.works) || !Array.isArray(scenario.screens)) continue;
+      const {state, missing} = stageCoverage(g, scenario, plan.works ?? []);
+      const context = `${g.id} 情境 ${id}，工作卡 ${g.works.join('、') || '未指定'}`;
+      if (state === 'conflict') err(`${at}.scenarios`, context + ' 未涵蓋畫面 ' + missing.join('、'));
+      if (state === 'unverified') warn(at, context + ' 畫面歸屬未驗證 ' + missing.join('、'), 'stage-screens-unverified', g.id + ':' + id);
+    }
   });
   if (!stages.some((g) => g?.evidence === 'real')) warn('po.stages', '沒有真資料的階段；假資料通過不等於串接通過', 'stage-no-real', 'po');
 

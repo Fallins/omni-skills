@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lintPlan } from '../../skills/plan-change/scripts/lint-plan.ts';
-import { checkPlan, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
+import { checkPlan, pdfSession, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
 import {
   BLOCK_KINDS,
   compressCodes,
@@ -155,16 +155,16 @@ test('html is paged, keeps codes as anchors, and only opens details when printin
   assert.doesNotMatch(html, /:target/);
   assert.match(html, /<script>\(function planPager\(\)/);
   assert.doesNotMatch(renderHtml(plan(), { print: true }), /<script>/);
-  for (const id of ['home', 'decisions', 'overview', 'T1', 'T2', 'shared', 'deploy', 'appendix-questions', 'appendix-codes']) assert.match(html, new RegExp(`<section class="page" id="${id}">`));
+  for (const id of ['home', 'decisions', 'overview', 'T1', 'T2', 'shared', 'deploy', 'appendix-questions', 'appendix-codes']) assert.match(html, new RegExp(`<section class="page" id="${id}"[^>]*>`));
   assert.match(html, /<div class="question" id="Q1">/);
-  assert.match(html, /<h2><span class="code">T1<\/span>路由/);
-  assert.match(html, /<details><summary>完整規則<\/summary>/);
-  assert.match(renderHtml(plan(), { print: true }), /<details open><summary>完整規則<\/summary>/);
+  assert.match(html, /<h2 data-block="name"><span class="code">T1<\/span>路由/);
+  assert.match(html, /<details><summary>完整規則（\d+ 項）<\/summary>/);
+  assert.match(renderHtml(plan(), { print: true }), /<details open><summary>完整規則（\d+ 項）<\/summary>/);
   assert.match(html, /<a href="#T1">路由<\/a>/);
 });
 
 test('inline markup is escaped except code, bold and links', () => {
-  assert.equal(inline('<script>x</script> `a<b` **重** [規格](https://e.com/?a=1&b=2)'), '&lt;script&gt;x&lt;/script&gt; <code>a&lt;b</code> <strong>重</strong> <a href="https://e.com/?a=1&amp;b=2" target="_blank" rel="noopener">規格</a>');
+  assert.equal(inline('<script>x</script> `a<b` **重** [規格](https://e.com/?a=1&b=2)'), '&lt;script&gt;x&lt;/script&gt; <code>a&lt;b</code> <strong>重</strong> <a href="https://e.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">規格</a>');
 });
 
 test('render writes md and html next to plan.json, and refuses an invalid plan', () => {
@@ -183,6 +183,13 @@ test('render writes md and html next to plan.json, and refuses an invalid plan',
   const refused = renderPlan(badPath);
   assert.equal(refused.ok, false);
   assert.ok(!existsSync(join(dir, 'bad.html')));
+});
+
+test('the pdf browser session is named per output path', () => {
+  const a = pdfSession('/work/sub1/tmp/po-plan/IN-1/IN-1-plan');
+  assert.match(a, /^plan-pdf-[0-9a-f]{8}$/);
+  assert.equal(pdfSession('/work/sub1/tmp/po-plan/IN-1/IN-1-plan'), a);
+  assert.notEqual(pdfSession('/work/sub3/tmp/po-plan/IN-1/IN-1-plan'), a);
 });
 
 test('pdf goes through a print version that is removed afterwards', () => {
@@ -293,11 +300,11 @@ test('codes are shown in tables and headings by the script', () => {
   assert.match(md, /- 要等：T1 路由（導覽資料）/);
   assert.match(md, /\| ★★★★★ \| 跨流程，而且協調或回歸成本高 \|/);
   const html = renderHtml(plan());
-  assert.match(html, /<th>問題<details class="tip">[\s\S]*?<\/details><\/th><th>問誰<\/th>/);
+  assert.match(html, /<th>問題<button[^>]*data-ui="help">![\s\S]*?<\/dialog><\/th><th>問誰<\/th>/);
   assert.match(html, /<span class="qid">Q1：<\/span>PC 側欄要去哪？/);
-  assert.match(html, /<td class="batch s1">①<\/td>/);
+  assert.match(html, /<td[^>]*class="batch s1">①<\/td>/);
   assert.match(html, /首頁 <a href="#T2" class="ref">\(T2\)<\/a>/);
-  assert.match(html, /<h2><span class="code">T1<\/span>路由/);
+  assert.match(html, /<h2 data-block="name"><span class="code">T1<\/span>路由/);
   assert.match(html, /<h3><span class="code">Q1<\/span>側欄去向/);
   assert.match(html, /<svg class="dag"/);
 });
@@ -337,12 +344,12 @@ test('parallel works are codes that must exist; a note is needed when there are 
 
 test('tooltips, the collapsed star table and the gallery are rendered', () => {
   const html = renderHtml(plan());
-  assert.match(html, /<th class="nowrap">批次<details class="tip"><summary aria-label="說明">!<\/summary>/);
-  assert.match(html, /<details class="stars-box"><summary>星級怎麼算<\/summary>/);
-  assert.match(html, /<figure class="gallery"><button type="button" class="shot" data-i="0">/);
+  assert.match(html, /<th class="nowrap">批次<button[^>]*data-ui="help">!<\/button>/);
+  assert.match(html, /<details class="stars-box"><summary>星級怎麼算（5 級）<\/summary>/);
+  assert.match(html, /<figure class="gallery"><button type="button" class="shot" data-i="0" data-ui="thumbnail">/);
   assert.match(html, /<div class="shot missing"><span class="dev">PC<\/span>沒有設計稿：PC 沒有這個入口<\/div>/);
   const printed = renderHtml(plan(), { print: true });
-  assert.match(printed, /<details class="tip" open>/);
+  assert.match(printed, /<div class="field-guide">/);
   assert.match(printed, /<details class="stars-box" open>/);
   assert.match(html, /\.lightbox\{position:fixed/);
   assert.match(html, /const openBox = /);
@@ -362,22 +369,22 @@ test('edge notes are drawn on the graph and shown when hovering a work or a line
   assert.ok(svg.indexOf('class="labels"') > svg.indexOf('class="nodes"'), '說明文字畫在方塊上層');
 });
 
-test('batches 1 to 5 get their own color, later batches use the normal text color', () => {
+test('batch numbers remain identifiable with the shared text color', () => {
   const chain = Array.from({ length: 7 }, (_, i) => ({ id: `T${i + 1}`, name: `工作${i + 1}`, stars: 1, dependsOn: i ? [{ id: `T${i}`, note: '前一項' }] : [] }));
   const svg = renderGraphSvg(chain);
   for (let i = 1; i <= 5; i += 1) assert.match(svg, new RegExp(`class="n n-T${i} s${i}"`));
   assert.match(svg, /class="n n-T6 "/);
   assert.match(svg, /class="stage s1"/);
   const html = renderHtml(plan());
-  assert.match(html, /\.s1\{--sc:#6f87a0\}.*\.s5\{--sc:#b39f7a\}/s);
-  assert.match(html, /<td class="batch s1">①<\/td>/);
+  assert.match(html, /--sc:var\(--muted\)/);
+  assert.match(html, /<td[^>]*class="batch s1">①<\/td>/);
 });
 
 test('questions use four impact levels, shown as tags and counted in the intro', () => {
   assert.ok(issuesOf((p) => ((p.questions[0] as { impact: string }).impact = 'maybe')).some((i) => i.path === 'questions[0].impact'));
   const md = renderMarkdown(plan());
   assert.match(md, /共 2 題：擋局部 1 題、不擋本版 1 題。/);
-  assert.match(md, /- 卡住的問題：側欄去向（擋局部）/);
+  assert.match(md, /- 卡住的問題\n  - <a href="#Q1">側欄去向<\/a>（擋局部）/);
   const html = renderHtml(plan());
   assert.match(html, /<span class="tag imp-part">擋局部<\/span>/);
   assert.match(html, /<li>擋驗收：規則已定、可以做完，只有正式聯測或驗收要等真實資料或環境。<\/li>/);
@@ -396,7 +403,7 @@ test('with no open questions the decisions page says so and the tracking appendi
   const lint = lintPlan(md, 'full', { allowIds: true });
   assert.deepEqual([...lint.errors, ...lint.warnings], []);
   const html = renderHtml(p);
-  assert.match(html, /<p>目前沒有待確認問題。<\/p>/);
+  assert.match(html, /<p data-block="counts">目前沒有待確認問題。<\/p>/);
   assert.doesNotMatch(html, /<table class="questions">|appendix-questions|待確認追蹤/);
 });
 
@@ -406,7 +413,7 @@ test('dependencies and parallel work need a basis, shown next to them', () => {
   const md = renderMarkdown(plan());
   assert.match(md, /  - 依據（T1 路由）：規格寫「首頁要等路由的導覽資料」。/);
   assert.match(md, /  - 依據：規格寫「路由與首頁可以並行」。/);
-  assert.match(renderHtml(plan()), /<dt>要等<details class="tip"><summary aria-label="說明">!<\/summary><div class="tip-body"><ul><li><b>T1 路由<\/b>：規格寫「首頁要等路由的導覽資料」。/);
+  assert.match(renderHtml(plan()), /<dt>要等<button[^>]*data-ui="help">!<\/button>[\s\S]*?<\/header><div class="ui-help-body"><ul><li><b>T1 路由<\/b>：規格寫「首頁要等路由的導覽資料」。/);
 });
 
 test('the earliest finishing batch counts dependencies needed only for wiring', () => {
@@ -488,14 +495,14 @@ test('flag parsing for image add', () => {
   assert.deepEqual(parseFlags(['--file', 'a.png', '--device', 'pc']), { file: 'a.png', device: 'pc' });
 });
 
-test('waiting for part of another work keeps both in the same batch and allows working side by side', () => {
+test('waiting for part of another work starts in the next batch but does not delay finishing', () => {
   const nodes = [
     { id: 'T1', name: '資料', stars: 3, dependsOn: [] },
     { id: 'T2', name: '外框', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }] },
     { id: 'T3', name: '推薦', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '外框參數', part: true }] },
   ];
-  assert.deepEqual(Object.fromEntries(computeStages(nodes)), { T1: 1, T2: 2, T3: 2 });
-  assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 2 });
+  assert.deepEqual(Object.fromEntries(computeStages(nodes)), { T1: 1, T2: 2, T3: 3 });
+  assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 3 });
   const svg = renderGraphSvg(nodes);
   assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 part"/);
   assert.match(svg, /外框參數（部分）/);
@@ -506,7 +513,7 @@ test('waiting for part of another work keeps both in the same batch and allows w
   p.works[1].parallelBasis = '規格寫「路由與首頁可以並行」。';
   delete p.works[1].parallelNote;
   assert.deepEqual(validatePlan(p, fixtureDir()), []);
-  assert.match(renderMarkdown(p), /\| T2 \| 首頁 \| ★★★ \| ① \| ① \| T1（部分） \|/);
+  assert.match(renderMarkdown(p), /\| T2 \| 首頁 \| ★★★ \| ② \| ② \| T1（部分） \|/);
   assert.match(renderMarkdown(p), /- 要等：只等一部分，之後可同時做：T1 路由（導覽資料）/);
 });
 
@@ -836,8 +843,8 @@ test('editable option emits accurate data-path and data-list-path only in paged 
 
   // Generated/computed regions must NOT carry data-path
   const toc = editableHtml.match(/<aside class="toc">[\s\S]*?<\/aside>/)?.[0] ?? '';
-  const overview = editableHtml.match(/<section class="page" id="overview">[\s\S]*?<\/section>/)?.[0] ?? '';
-  const codes = editableHtml.match(/<section class="page" id="appendix-codes">[\s\S]*?<\/section>/)?.[0] ?? '';
+  const overview = editableHtml.match(/<section class="page" id="overview"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
+  const codes = editableHtml.match(/<section class="page" id="appendix-codes"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
   assert.ok(toc && !toc.includes('data-path='), 'toc must not have data-path');
   assert.ok(overview && !overview.includes('data-path='), 'overview page must not have data-path');
   assert.ok(codes && !codes.includes('data-path='), 'codes appendix must not have data-path');
@@ -881,7 +888,8 @@ test('renderWorkMarkdown and renderSharedMarkdown split plan markdown without he
   const work1 = renderWorkMarkdown(p, 'T1', { manifest });
   assert.ok(work1.startsWith('### T1 路由 ★★★★\n'), 'work markdown starts with work heading');
   assert.ok(work1.includes('img/home.png'), 'work markdown includes work figure image');
-  assert.ok(full.includes(work1.trim()), 'work markdown matches mdWork output inside renderMarkdown');
+  assert.match(work1, /href="plan\.html#Q1"/);
+  assert.ok(full.includes(work1.trim().replace('href="plan.html#Q1"', 'href="#Q1"')), 'the extracted card preserves content and points its question link to the full plan');
   assert.ok(!work1.includes('### T2 '), 'work markdown contains only the requested work');
   assert.throws(() => renderWorkMarkdown(p, 'T999'), /Unknown work id/);
 
@@ -894,4 +902,21 @@ test('renderWorkMarkdown and renderSharedMarkdown split plan markdown without he
   assert.ok(!shared.includes('## 3. 工作卡'), 'shared markdown omits work cards section');
   assert.ok(!shared.includes('### T1 路由 ★★★★'), 'shared markdown omits individual work cards');
   assert.throws(() => renderSharedMarkdown(p, 'unknown-part'), /Unknown shared markdown part/);
+});
+
+test('a failing reader check preserves both previous outputs and never opens a PDF browser', () => {
+  const dir = fixtureDir();
+  const file = join(dir,'reader.json');
+  const data = plan();
+  writeFileSync(file,JSON.stringify(data));
+  const initial = renderPlan(file);
+  assert.ok(initial.ok);
+  const previous = initial.files.map(f=>readFileSync(f,'utf8'));
+  data.title = '來源 %20';
+  writeFileSync(file,JSON.stringify(data));
+  const result = renderPlan(file,{pdf:true,compress:null,printCompress:null,browser:()=>assert.fail('unexpected browser')});
+  assert.equal(result.ok,false);
+  assert.ok(result.errors.some(e=>e.message.includes('encoded-text')),JSON.stringify(result.errors));
+  assert.deepEqual(result.files,[]);
+  assert.deepEqual(initial.files.map(f=>readFileSync(f,'utf8')),previous);
 });
