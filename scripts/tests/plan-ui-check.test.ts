@@ -34,6 +34,7 @@ const tests: [string, string, string][] = [
   ],
   ['uuid', 'cfb8ac82-d755-48cb-82f3-48613dcdc351', '來源'],
   ['internal-word', '狀態 same', '狀態' + statusMark('same')],
+  ['internal-word', 'response.items[].info.value 的狀態是 same', '未驗證 response.items[].info.value'],
   ['status-label', '<span class="ui-status" data-status="info">背景</span>', statusMark('info')],
   ['fold-count', '<details><summary>來源</summary></details>', foldGroup('來源（2 筆）', '資料')],
   [
@@ -182,6 +183,12 @@ test('browser exercises two groups, aligned short and long rows, zero-result fil
   const rules=['短句。','這是一條比較長而且需要換行的規格原句。'.repeat(5),'另一組的規則。'].map((text,i)=>({
     id:'S1-000'+(i+1),doc:'calendar.md',heading:'行事曆',text,hash:'a'.repeat(12),groups:[{key:i===2?'b':'a',title:i===2?'日期':'時區'}]
   }));
+  const group = (key:string,title:string) => ({key,title});
+  const dates = rules[2].groups;
+  const periods = [...dates,group('period','日期區間')];
+  for (const path of [periods,[...periods,group('end','結束日')],[group('next','提醒')]]) {
+    rules.push({...rules[2],id:'S1-000'+(rules.length+1),groups:path});
+  }
   p.ledger=rules.map(r=>({rule:r.id,status:'change',now:{text:'採用當地時區。',evidence:[{repo:'calendar',commit:'a'.repeat(40),file:'date.ts',symbol:'format',port:'web'}]},works:['T1'],change:'顯示所選時區。',pseudo:'format(zone)'}));
   p.ruleUpdates={versions:[{doc:'calendar.md',title:'時區規格',before:1,after:2}],changes:[
     {id:rules[0].id,kind:'changed',
@@ -196,15 +203,20 @@ test('browser exercises two groups, aligned short and long rows, zero-result fil
   const api=p.apis.find(a=>a.spec)!;
   const html=renderHtml(p,{rules,snapshots:{[api.id]:{spec:api.spec!,sourceVersion:'1',capturedAt:'2026-01-01',html:'<h2>資料</h2><pre>{"example":{"days":[1,2]}}</pre>'}}});
   assert.match(html,/data-rule-group=/);
+  assert.ok(html.includes('日期 › 日期區間'), '第三層可以顯示完整的母組路徑');
   const file=join(dir,'reader.html');
   writeFileSync(file,html);
   assert.deepEqual(browserCheck(file),[]);
   const overlaidLabels = `<style>
+    [data-review-group] .review-heading>details{margin-inline-start:0!important}
+    [data-review-group] .group-context{display:none!important}
     @media(max-width:768px){#diff-S1-0001 .shot .dev{position:absolute;top:8px;left:8px}}
     @media(min-width:1024px){#diff-S1-0001 .shot::after{content:'看大圖';position:absolute;bottom:0}}
   </style>`;
   writeFileSync(file,html.replace('</head>',overlaidLabels+'</head>').replace('</body>',`<script>document.addEventListener('change',e=>{if(e.target.matches('.sm-done'))document.querySelector('[data-rule-section]').open=false;});</script><style>.ui-update{border:0}.page[data-page=work] button.field-help{transform:translateY(10px)}.page[data-page=work] .ui-help-dialog{border-radius:0}.js a.api-chip[data-api]::after{content:' ↗'}@media(min-width:760px){.rule-row+.rule-row [data-column]{transform:translateX(9px)}}@media(min-width:768px) and (max-width:1024px){#decisions th:first-child{display:inline-block;width:1ch;min-width:0;padding:0;overflow:hidden}}@media(width:768px){.review-heading label{transform:translateX(-16px)}}@media(width:1024px){[data-review-group]:last-of-type>.review-heading{width:80%}}</style></body>`));
   const issues=browserCheck(file);
+  for(const width of [375,768,1024,1280]) for(const rule of ['group-hierarchy','group-context'])
+    assert.ok(issues.some(e=>e.rule===rule && e.text.startsWith(width+' px')),width+' '+rule);
   for(const width of [375,768,1024,1280])
     assert.ok(issues.some(e=>e.rule==='thumbnail-label' && e.page==='spec-map' && e.text.startsWith(width+' px')),width+' px 換圖對照');
   for(const width of [768,1024]) for(const rule of ['table-cell-width','group-alignment']) assert.ok(issues.some(e=>e.rule===rule && e.text.startsWith(width+' px')),width+' '+rule);

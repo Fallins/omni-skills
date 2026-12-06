@@ -1,5 +1,5 @@
 import {contractFields} from './plan-contract-fields.ts';
-import type {ApiSnapshots} from './plan-po.ts';
+import {allFields, type ApiSnapshots} from './plan-po.ts';
 import { readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { extractHeadings, resolveLedger } from './plan-coverage.ts';
@@ -74,6 +74,27 @@ function omissionSource(
   }
 }
 
+/** Return only declared work inputs, including fields from a screen owned by this card alone. */
+export function workInputs(plan: Plan, work: Work) {
+  const scope = workPoScope(plan,work);
+  const ownedFields = new Set([...scope.logic.flatMap(l => l.inputs), ...scope.rules.flatMap(r => r.basis)]);
+  const exclusiveScreens = new Set((work.screens ?? []).filter(screen =>
+    !plan.works.some(other => other.id !== work.id && other.screens?.includes(screen))));
+  const inputs = new Set(ownedFields);
+  for (const need of scope.data) {
+    const screens = need.screens.filter(s => exclusiveScreens.has(s));
+    for (const entity of plan.po!.entities.filter(e => need.entities.includes(e.id)))
+      for (const field of allFields(entity))
+        if (field.screens.some(s => screens.includes(s))) inputs.add(entity.id + '.' + field.code);
+  }
+  const mappings = (plan.po!.backend?.mappings ?? []).filter(m => !m.work || m.work === work.id);
+  const apis = work.resourceReview?.apis;
+  const missing = [...inputs].filter(field => !mappings.some(m => m.field === field && Array.isArray(apis) &&
+    apis.some(a => a.id === m.api && Array.isArray(a.fields) && a.fields.includes(m.path))) &&
+    !Object.hasOwn(work.resourceReview?.localInputs ?? {},field));
+  return {inputs,ownedFields,mappings,missing};
+}
+
 /** Audit the manifest against independent evidence. Unassigned work and empty lists cannot mean "none". */
 export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, warnings: PlanIssue[] = [], snapshots: ApiSnapshots = {}): PlanIssue[] {
   if (!plan.po) return [];
@@ -114,10 +135,31 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
       .join('\n');
     // A shared screen can have both a network integration card and a layout-only card.
     // Model mappings identify required API usage. Only the contract can verify a field.
-    const ownedFields = new Set([...scope.logic.flatMap((l) => l.inputs), ...scope.rules.flatMap((r) => r.basis)]);
+    const {inputs,ownedFields,mappings,missing} = workInputs(plan,work);
+    const questions = review?.fieldQuestions ?? {};
+    const locals = review?.localInputs ?? {};
+    const at = 'works[' + i + '].resourceReview';
+    for (const property of ['fieldQuestions','localInputs'] as const) {
+      const value = review?.[property];
+      if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value)))
+        issues.push({path:at+'.'+property,message:'資料欄位對照要填物件'});
+    }
+    for (const [field, id] of Object.entries(questions))
+      if (!inputs.has(field) || !plan.questions.some(q => q.id === id) || field in locals)
+        issues.push({path:at+'.fieldQuestions',message:work.id+' '+field+' 無法對應本卡資料與問題 '+id});
+    for (const [field, rule] of Object.entries(locals))
+      if (!inputs.has(field) || !ownRules.some(r => r.id === rule && resolved.get(rule)?.now?.evidence.length))
+        issues.push({path:at+'.localInputs',message:work.id+' '+field+' 缺少本卡的本機取值規則與程式證據 '+rule});
+    for (const field of missing) {
+      const [entityId, code] = field.split('.');
+      const entity = plan.po.entities.find(e => e.id === entityId);
+      const name = entity && allFields(entity).find(f => f.code === code)?.name;
+      warnings.push({path:at,code:'work-input-unverified',subject:work.id+':'+field,
+        message:'資料來源待確認 · '+field+(name ? '（'+name+'）' : '')});
+    }
     const apiRefs = [
       ...scope.flows.flatMap((f) => f.steps.flatMap((step) => step.apis ?? [])),
-      ...(plan.po.backend?.mappings ?? []).filter((m) => ownedFields.has(m.field)).map((m) => m.api),
+      ...mappings.filter((m) => ownedFields.has(m.field)).map((m) => m.api),
     ];
     const required = {
       translations: new Set(copies.filter(c => c.work === work.id).map(c => c.id)),
@@ -212,7 +254,7 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
           )
             fail(id + ' 缺少本卡用途或契約欄位');
           else if (api) {
-            const mapped = (plan.po.backend?.mappings ?? []).filter(m => m.api === id);
+            const mapped = mappings.filter(m => m.api === id);
             const lookup = contracts.get(id)!;
             const snapshot = snapshots[id];
             const reason = snapshot && snapshot.spec === api.spec && snapshot.sourceVersion.trim()

@@ -111,7 +111,7 @@ export interface Question {
 
 export interface ResourceAbsence { reason: string; source: string; quote: string }
 export interface WorkApiUse { id: string; use: string; fields: string[] }
-export interface WorkResourceReview { translations: string[] | ResourceAbsence; apis: WorkApiUse[] | ResourceAbsence }
+export interface WorkResourceReview { fieldQuestions?: Record<string,string>; localInputs?: Record<string,string>; translations: string[] | ResourceAbsence; apis: WorkApiUse[] | ResourceAbsence }
 
 export interface Work {
   resourceReview?: WorkResourceReview;
@@ -188,6 +188,8 @@ export interface LedgerEntry {
     label?: string;
     when?: string;
   }[];
+  decision?: string;
+  referenceExceptions?: {href: string; reason: string; question?: string}[];
   covers?: 'children';
   status: (typeof LEDGER_STATUSES)[number];
   kind?: 'logic' | 'content';
@@ -283,6 +285,7 @@ export interface RuleUpdates { versions:{doc:string;title:string;before?:number;
 export interface Plan {
   /** Render projection loaded from the source review record. */
   ruleUpdates?: RuleUpdates;
+  updateSummary?: import('./plan-update-summary.ts').UpdateSummary;
   schemaVersion: 1;
   imageManifest?: string;
   apiSnapshots?: string;
@@ -459,8 +462,24 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
     if (entry.kind !== undefined && entry.kind !== 'logic' && entry.kind !== 'content') fail(at + '.kind', '只能填 logic 或 content');
     if (entry.keep !== undefined && (typeof entry.keep !== 'boolean' || entry.status !== 'same')) fail(at + '.keep', 'same 才能用布林值標記保留');
     const edit = entry.status === 'add' || entry.status === 'change';
-    if (edit || entry.change !== undefined) requiredText(at + '.change', entry.change);
-    if ((edit && entry.kind !== 'content') || entry.pseudo !== undefined) requiredText(at + '.pseudo', entry.pseudo);
+    if (entry.decision !== undefined) {
+      const logic = plan.po?.logic?.find(l => l.id === entry.decision);
+      if (!edit || !logic || (logic.work && !entry.works?.includes(logic.work)) || !logic.examples?.length)
+        fail(at + '.decision', '要引用適用於本卡、有驗收例的共用邏輯');
+      if (entry.change !== undefined || entry.pseudo !== undefined || entry.note !== undefined)
+        fail(at + '.decision', '已引用實作決定，改動、虛擬碼與驗收請從同一筆邏輯產生');
+    }
+    if (plan.po && typeof entry.pseudo === 'string' && /\b[A-Za-z_]\w*\s*=\s*[\w.]+\s*[*/+-]\s*[\w.]+/.test(entry.pseudo))
+      fail(at + '.pseudo', '計算式請引用共用邏輯 decision，分別登記實作與驗收例');
+    if (entry.referenceExceptions !== undefined) {
+      if (!Array.isArray(entry.referenceExceptions)) fail(at + '.referenceExceptions','要填逐一對應原文連結的理由');
+      else for (const ref of entry.referenceExceptions) {
+        if (!hasText(ref?.href) || !hasText(ref.reason) || (ref.question !== undefined && !questionIds.has(ref.question)))
+          fail(at + '.referenceExceptions','需具體連結與理由，待確認須引用決策頁問題');
+      }
+    }
+    if ((edit && !entry.decision) || entry.change !== undefined) requiredText(at + '.change', entry.change);
+    if ((edit && !entry.decision && entry.kind !== 'content') || entry.pseudo !== undefined) requiredText(at + '.pseudo', entry.pseudo);
     if (entry.pseudo !== undefined && !edit) fail(at + '.pseudo', '只有調整與新增的規則可以列虛擬碼');
     if (hasText(entry.pseudo) && /^L\d+$/.test(entry.pseudo) && !logicIds.has(entry.pseudo)) fail(at + '.pseudo', '找不到對應的邏輯 ' + entry.pseudo);
     for (const id of list(at + '.works', entry.works, edit || ['remove', 'visual'].includes(entry.status) || entry.keep === true)) {

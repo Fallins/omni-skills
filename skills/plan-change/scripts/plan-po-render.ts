@@ -199,7 +199,7 @@ function mdBackend(plan: Plan): string[] {
   return [
     '### 後端對照',
     '',
-    ...mdTable(['模型欄位', 'API', '後端欄位'], po.backend.mappings.map((m) => [mdField(plan, m.field), m.api, `\`${m.path}\``])),
+    ...mdTable(['模型欄位', 'API', '後端欄位'], po.backend.mappings.map((m) => [mdField(plan, m.field) + (m.work ? '（'+workNameForMap(plan,m.work)+'）' : ''), m.api, `\`${m.path}\``])),
     ...(po.backend.gaps.length ? ['**對不上的地方**', '', ...po.backend.gaps.map((g) => `- ${GAP_KIND_LABEL[g.kind]}：${g.text}${g.question ? `（要問：${g.question}）` : ''}`), ''] : []),
   ];
 }
@@ -789,7 +789,7 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
     pages.push({
       id: 'po-backend',
       nav: '後端對照',
-      body: wrap('後端對照', `<table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}`, `<p>每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p>`),
+      body: wrap('後端對照', `<table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}${m.work ? '（'+esc(workNameForMap(plan,m.work))+'）' : ''}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}`, `<p>每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p>`),
     });
   }
 
@@ -802,7 +802,10 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
   return pages;
 }
 
-/** 這張工作卡會用到的 PO 內容：歸它的規則／流程／邏輯／文案，加上它的畫面用到的資料、API、注意事項與測試情境 */
+function workNameForMap(plan: Plan, id: string): string { return plan.works.find(w => w.id === id)?.name ?? id; }
+
+/** 這張工作卡會用到的 PO 內容與畫面資料。 */
+
 export function workPoScope(plan: Plan, w: Work) {
   const po = plan.po as PoSection;
   const screens = new Set(w.screens ?? []);
@@ -813,7 +816,7 @@ export function workPoScope(plan: Plan, w: Work) {
   const apis = [
     ...new Set([
       ...flows.flatMap((f) => f.steps.flatMap((st) => st.apis ?? [])),
-      ...(po.backend?.mappings ?? []).filter((m) => ents.has(m.field.split('.')[0])).map((m) => m.api),
+      ...(po.backend?.mappings ?? []).filter((m) => (!m.work || m.work === w.id) && ents.has(m.field.split('.')[0])).map((m) => m.api),
     ]),
   ].filter((id) => plan.apis.some((a) => a.id === id));
   const ports = new Set(w.ports ?? []);

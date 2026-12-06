@@ -1,6 +1,7 @@
 import type { Plan, Work, PlanIssue, ResourceAbsence } from './plan-schema.ts';
 import { partitionCopy, type PoCopy } from './plan-po.ts';
 import { copyRows, workCopies } from './plan-copy-render.ts';
+import { workInputs } from './plan-work-resources.ts';
 import { apiChip } from './plan-po-render.ts';
 import { escapeUi as esc, workTable, copyReferenceTitle, foldGroup, link, READER_LABELS as R } from './plan-ui.ts';
 
@@ -15,6 +16,14 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
     if (issue) return small(esc(issue.message));
     return resourceWarnings ? '' : small(esc('未驗證 ' + subject + ' · 此輸出未附審核結果'));
   };
+  const inputGaps = workInputs(plan,work).missing.map(field => {
+    const issue = resourceWarnings?.find(w => w.code === 'work-input-unverified' && w.subject === work.id+':'+field);
+    const qid = review.fieldQuestions?.[field];
+    const q = plan.questions.find(item => item.id === qid);
+    return '<li>' + esc(issue?.message ?? '資料來源待確認 · '+field) + (q ? ' · ' + link((md ? href : '')+'#'+q.id,esc(q.title ?? q.id)) : '') + '</li>';
+  });
+  const localInputs = Object.entries(review.localInputs ?? {}).map(([field,rule]) =>
+    '<li>前端取得 · '+code(field)+' · '+link((md ? href : '')+'#rule-'+rule,esc(rule))+'</li>');
   const empty = (proof: ResourceAbsence) =>
     '<p class="work-absence">' +
     esc(proof.reason) +
@@ -55,6 +64,7 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
     ? workTable(R.workApi, ['本卡用途', 'Method 與路徑', '使用欄位或回應'], apiRows)
     : empty(apis);
   return (
+    (inputGaps.length || localInputs.length ? '<ul>'+[...inputGaps,...localInputs].join('')+'</ul>' : '') +
     (md ? '' : '<div data-work-resources>') +
     primary + reference +
     foldGroup(apiTitle, apiBody, print, { class: 'work-resource work-api-fold' }) +

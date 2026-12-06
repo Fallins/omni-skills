@@ -1,3 +1,4 @@
+import {loadUpdateSummary} from './plan-update-summary.ts';
 import {checkWorkResources} from './plan-work-resources.ts';
 import {developmentProblems, developmentReceiptProblems} from './plan-development.ts';
 import {poSubtasks} from './plan-po-render.ts';
@@ -70,6 +71,13 @@ function reviewRecord(plan:Plan, dir:string, rules:SpecRule[]):RuleUpdates | und
   return record;
 }
 
+// Pin all inputs of a published version while preserving existing callers' ordinary output paths.
+function publishedPlanPath(path:string):string {
+  if(existsSync(join(dirname(resolve(path)),'.po-updates',basename(path),'pending.json')))
+    throw new Error('此版仍有待收復的提交，請先執行 update recover');
+  const resolved=realpathSync(path);
+  return /\/\.po-updates\/[^/]+\/versions\/[a-f0-9]{64}\/files\//.test(resolved)?resolved:path;
+}
 export function loadPlan(path: string): Plan {
   return JSON.parse(readFileSync(path, 'utf8')) as Plan;
 }
@@ -79,6 +87,7 @@ export function loadPlan(path: string): Plan {
  * 有 po（共用規格）時另跑 PO 檢查；排版檢查只看完整版本身，PO 欄位的長度與格式由 plan-po.ts 把關。
  */
 export function checkPlan(path: string, beforeDevelopment=false): CheckResult {
+  path=publishedPlanPath(path);
   const plan=loadPlan(path);
   if(beforeDevelopment && plan.po)delete plan.po.development;
   return checkPlanData(plan, dirname(resolve(path)));
@@ -217,6 +226,8 @@ export function renderPlan(
   path: string,
   opts: { pdf?: boolean; browser?: (args: string[]) => void; compress?: Compressor | null; printCompress?: Compressor | null } = {},
 ): RenderResult {
+  path=publishedPlanPath(path);
+  const immutable=/\/\.po-updates\/[^/]+\/versions\/[a-f0-9]{64}\/files\//.test(path);
   const check = checkPlan(path);
   if (!check.ok) return { ...check, files: [] };
   const plan = loadPlan(path);
@@ -231,6 +242,7 @@ export function renderPlan(
     const errors = foreign.map((f) => ({ path: f, message: '同名檔已存在且不是 plan.ts 產生的；換一個 plan.json 檔名，或先自行移開' }));
     return { ...check, ok: false, errors, files: [] };
   }
+  plan.updateSummary=loadUpdateSummary(path);
   const rules = plan.ledger ? loadLedgerRules(plan, dir) : undefined;
   plan.ruleUpdates = reviewRecord(plan,dir,rules ?? []);
   const markdown = renderMarkdown(plan, { manifest, rules, resourceWarnings:check.warnings, planHref: encodeURIComponent(basename(files[1])) });
@@ -243,7 +255,7 @@ export function renderPlan(
     sourceHashes: Object.fromEntries(Object.entries(texts).map(([src, text]) => [src, createHash('sha256').update(text).digest('hex')])),
   };
   // null 表示刻意不壓縮（測試用）；沒指定就找 ImageMagick
-  const compress = opts.compress === null ? undefined : (opts.compress ?? findCompressor());
+  const compress = plan.updateSummary || opts.compress === null ? undefined : (opts.compress ?? findCompressor());
   const image = embedImage(dir, compress);
   const notes = opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
   const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
@@ -253,6 +265,11 @@ export function renderPlan(
   const violations = [html, ...(printed ? [printed] : [])].flatMap((candidate,i) =>
     uiCheck(candidate, {print: i === 1}).map(issue => ({...issue, path:(i?'print':'html')+'#'+issue.page+' '+issue.selector,message:issue.rule+' · '+issue.text})));
   if (violations.length) return {...check,ok:false,errors:violations,files:[]};
+  if(immutable) {
+    if(opts.pdf || readFileSync(files[0],'utf8')!==markdown || readFileSync(files[1],'utf8')!==html)
+      return {...check,ok:false,errors:[{path,message:'封存版本與渲染結果不符；請在隔離目錄核對'}],files:[]};
+    return {...check,files};
+  }
   writeFileSync(files[0], markdown);
   writeFileSync(files[1], html);
   if (printed !== undefined) {
@@ -301,6 +318,7 @@ function main(): void {
   if (command === 'image' && rest[0] === 'add' && rest[1]) {
     const flags = parseFlags(rest.slice(2));
     try {
+      if(publishedPlanPath(rest[1]).includes('/.po-updates/')) throw new Error('封存計畫的換圖請在更新預覽執行');
       const entry = addImage(dirname(resolve(rest[1])), {
         file: flags.file,
         screen: flags.screen,

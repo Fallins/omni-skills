@@ -40,9 +40,9 @@ test('PO 範例計畫通過檢查；列出未對照欄位、快照及未驗證�
   assert.deepEqual(r.errors, []);
   assert.ok(r.ok);
   assert.deepEqual(
-    r.warnings.map(w => w.code === 'api-field-unverified' ? w.subject : w.path),
+    r.warnings.map(w => ['api-field-unverified','work-input-unverified'].includes(w.code ?? '') ? w.subject : w.path),
     ['po.backend.mappings', 'po.backend.mappings', 'po.backend.mappings', 'apis[#1]',
-      'T1:#1:data.list[].dayIndex', 'T1:#2:day', 'T1:#3:status', 'T2:#1:data.list[].dayIndex'],
+      'T1:M1.status', 'T1:M2.amount', 'T1:#1:data.list[].dayIndex', 'T1:#2:day', 'T1:#3:status', 'T2:M1.status', 'T2:#1:data.list[].dayIndex'],
   );
 });
 

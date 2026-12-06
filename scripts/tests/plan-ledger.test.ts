@@ -340,3 +340,60 @@ test('a review batch uses the complete versioned files, validates only its rules
     assert.throws(()=>loadApiSnapshots(dir,p.ticket,bad));
   }
 });
+
+test('a linked section in the same source needs specific rules or a documented disposition', t => {
+  const { p, dir, file, rules } = setup(t);
+  writeFileSync(join(dir,'spec.md'),'## 頁面\n參考備援規則。\n## 備援\n使用唯讀清單。');
+  p.coverage = {sources:['spec.md'], index:'index.json', omissions:[], reviewHeadings:[{doc:'spec.md',heading:'頁面'}]};
+  writeFileSync(join(dir,'index.json'), JSON.stringify({docs:{'spec.md':{title:'規格',depth:0,headings:[{path:'備援',anchor:'fallback'}],links:[]}}}));
+  rules[0].display = [{text:'參考'},{link:{label:'備援',href:'#fallback'}}];
+  rules.push({...rule(10),heading:'備援'});
+  writeFileSync(file,JSON.stringify({rules}));
+  const check = () => checkPlanData(p,dir).errors;
+  assert.ok(check().some(e => e.message.includes('S1-0001') && e.message.includes('備援')));
+  p.ledger![0].references = [{doc:'spec.md',heading:'備援',rules:[id(10)],why:'空清單時套用唯讀排列'}];
+  assert.deepEqual(check(),[]);
+  delete p.ledger![0].references;
+  p.ledger![0].referenceExceptions = [{href:'#fallback',question:'Q1',reason:'等待確認是否採用此備援'}];
+  assert.deepEqual(check(),[]);
+  delete p.coverage;
+  assert.ok(check().some(e => e.path === 'coverage' && e.message.includes('引用')));
+});
+
+test('an unmapped input is traceable on the consuming card in both formats', t => {
+  const {p,dir} = setup(t);
+  const path = join(dir,'plan.json');
+  const q = p.questions[0];
+  p.works[1].resourceReview!.fieldQuestions = {'M1.status':q.id};
+  writeFileSync(path,JSON.stringify(p));
+  const out = renderPlan(path,{compress:null});
+  assert.ok(out.warnings.some(w => w.code==='work-input-unverified' && w.subject==='T2:M1.status'));
+  assert.deepEqual(out.errors,[]);
+  for(const f of out.files){
+    const body=readFileSync(f,'utf8');
+    assert.match(body,/資料來源待確認[^<]*M1\.status[\s\S]{0,140}#Q1/);
+  }
+  p.works[1].resourceReview!.fieldQuestions!['M1.status']='Q999';
+  assert.ok(checkPlanData(p,dir).errors.some(e=>e.message.includes('Q999')));
+});
+
+test('a calculated decision has one implementation and a separate acceptance example', t => {
+  const {p,dir} = setup(t);
+  const e=p.ledger![0];
+  e.pseudo='ratio = total/count'; e.note='畫面從回應取 ratio。';
+  assert.ok(checkPlanData(p,dir).errors.some(x=>x.path.includes('pseudo') && x.message.includes('計算')));
+  const logic=p.po!.logic[0];
+  logic.work='T1'; logic.purpose='畫面顯示服務回傳的比率。'; logic.code='display(row.ratio)';
+  logic.examples=[{input:'測資總量十、筆數二',output:'顯示回傳值五'}];
+  e.decision=logic.id;
+  assert.ok(checkPlanData(p,dir).errors.some(x=>x.path.includes('decision')));
+  delete e.change; delete e.pseudo; delete e.note;
+  const path=join(dir,'plan.json'); writeFileSync(path,JSON.stringify(p));
+  const out=renderPlan(path,{compress:null}); assert.deepEqual(out.errors,[]);
+  for(const f of out.files){
+    const body=readFileSync(f,'utf8');
+    assert.ok(body.includes(logic.purpose));
+    assert.match(body,/測資總量十、筆數二[^<]* → 顯示回傳值五/);
+    assert.ok(!body.includes('total/count'));
+  }
+});

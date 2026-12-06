@@ -208,7 +208,7 @@ export const GAP_KINDS = ['missing', 'extra', 'mismatch'] as const;
 export const GAP_KIND_LABEL: Record<(typeof GAP_KINDS)[number], string> = { missing: '後端缺少', extra: '後端多出', mismatch: '語意不同' };
 
 export interface PoBackend {
-  mappings: { field: string; api: string; path: string; note?: string }[];
+  mappings: { field: string; api: string; path: string; note?: string; work?: string }[];
   gaps: { kind: (typeof GAP_KINDS)[number]; text: string; question?: string }[];
 }
 
@@ -274,6 +274,7 @@ export const PO_WARNING_CODES = {
   'copy-key-pending': 'ask',
   'copy-text-pending': 'ask',
   'backend-unmapped': 'ask',
+  'work-input-unverified': 'ask',
   'screen-no-data': 'fix',
   'push-not-ws': 'fix',
   'copy-reuse-differs': 'fix',
@@ -725,6 +726,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
   if (po.backend) {
     arr('po.backend.mappings', po.backend.mappings).forEach((m, i) => {
       const at = `po.backend.mappings[${i}]`;
+      workRef(at + '.work', m?.work);
       if (!fieldRef(m?.field)) err(at, `欄位 ${m?.field} 不存在`);
       if (!apis.has(m?.api)) err(at, `API ${m?.api} 不存在`);
       if (typeof m?.path !== 'string' || !m.path.trim()) err(`${at}.path`, '要寫後端欄位路徑');

@@ -218,7 +218,10 @@ export function foldGroup(title: string, body: string, open = false, props: Attr
     '</div></div></details>'
   );
 }
-export function groupHeader(title: string, stats: string, id: string, key: string, print: boolean, original = ''): string {
+export function groupHeader(title: string, stats: string, id: string, key: string, print: boolean, original = '', parentTitles: string[] = []): string {
+  const context = parentTitles.length && !print
+    ? '<span class="group-context" hidden>' + escapeUi(parentTitles.join(' › ')) + '</span>'
+    : '';
   const check = print
     ? ''
     : '<label><input type="checkbox" class="sm-done"' +
@@ -227,16 +230,17 @@ export function groupHeader(title: string, stats: string, id: string, key: strin
       READER_LABELS.checked +
       '</label>';
   return (
-    '<div class="review-heading"' + (original ? ' data-original' : '') + '><details open><summary class="rule-group ui-group-title"' +
+    '<div class="review-heading"' + (parentTitles.length ? ' style="--source-depth:' + parentTitles.length + '"' : '') +
+    (original ? ' data-original' : '') + '>' + context + '<details open><summary class="rule-group ui-group-title"' +
     attrs({
       'data-rule-group': id,
       'data-group-title': title,
       'aria-controls': id + '-body',
       'aria-expanded': 'true',
     }) +
-    '><span class="sm-title">' +
+    '><span class="group-line"><span class="sm-title">' +
     escapeUi(title) +
-    '</span><small>（' +
+    '</span></span><small>（' +
     escapeUi(stats) +
     '）</small></summary></details>' +
     original + check +

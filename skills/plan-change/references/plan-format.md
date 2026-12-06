@@ -438,6 +438,10 @@ PO 工作卡須填 `resourceReview.translations`（文案 ID 陣列，包含跨�
 
 檢查結果分成 errors 與 warnings。errors 擋下產出：字數、代號、關聯、依據、路徑與圖片登記、涵蓋檢查、必要欄位。warnings 不擋產出（圖太寬、框線混用、疑似拆碎的清單、設計稿版本不一致或未知、同一張圖重複使用、圖片沒有壓縮），但要逐條評估，能改就改，刻意保留的在回報裡說明。腳本不判斷內容對錯，內容仍依本技能的規則查核。
 
+### 規則引用與工作卡資料來源
+
+原文連到規格章節時，`ledger[].references` 指定文件、章節及支持結論的規則編號；同文件的引用也要追。被引用的規則可以在本批以外。無法套用時在 `referenceExceptions` 記 `{href,reason}`，需確認時加 `question` 指向決策頁。例外逐一對應原文連結。
+
 ### 規則旁的說明與文案
 
 `ledger[].annotations` 是選填的陣列。每筆填 `mark` 和 `text`。有明確來源的規則用 `done`，實作偏好或取捨用 `suggest`，缺少依據用 `open`。需要人決定或影響交付時才另連 `question`。原始規格與結論狀態各自保留。
@@ -457,3 +461,13 @@ PO 工作卡須填 `resourceReview.translations`（文案 ID 陣列，包含跨�
 - 各使用卡都在 `resourceReview.translations` 列同一筆 ID。卡片時機預設採 `po.copy[].when`。若該規則的用途不同，填 `annotations[].when`，適用於該規則的工作卡及列出的文案。獨立頁列出各卡的使用時機。
 - `after` 填實際文字或模板。文案未知時明填 `null`。key 未知時省略對應端的鍵，填 `keyStatus: "pending"`。各自產生 `copy-text-pending`、`copy-key-pending` 提醒。已知改前文字放在 `before`。
 - 驗證會拒絕無效或重複 ID、遺漏的卡片引用和用編號代替行為的結構化說明。舊檔仍能輸出。`ledger-legacy-copy` 列出舊 `note`、`change` 中需人工核對的原句與位置。這些提醒不建立連結或改寫內容。
+
+工作卡採用的模型欄位由本卡的規則依據、邏輯輸入與獨占畫面的資料需求核對。遠端來源在 `po.backend.mappings` 對應 API 與路徑，工作卡同時列實際使用的端點與欄位。來源無法確定時，`resourceReview.fieldQuestions` 將模型欄位連到問題代號；若為前端取得，`localInputs` 將欄位連到提供現況程式證據的本卡規則。欄位映射不等於契約已驗證。
+
+新增或調整的規則可用 `decision: "L1"` 引用共用邏輯。實作結論讀取該邏輯的 `purpose`，虛擬碼讀取 `code`，工作卡驗收讀取 `examples`。同一列不再另填 `change`、`pseudo` 或 `note`。直接對運算元作算術賦值的 PO 規則應採此格式。顯示服務回傳結果時，實作讀回應欄位；獨立驗算公式放在驗收例。
+
+若同一模型欄位在不同功能使用不同 API，可在 mapping 填 `work` 限定其適用卡。省略時沿用共用來源。
+
+### 已核對的局部更新
+
+同名的 `.update.json` 存在時，renderer 用計畫原始檔的 SHA-256 核對這份批次摘要。HTML 和 Markdown 共用「本次更新」的來源種類、目標、理由、受影響工作及台灣時間。預覽顯示待確認，正式版本使用已記錄的批准與套用時間。長歷史由建立批次的工具依識別碼查詢。

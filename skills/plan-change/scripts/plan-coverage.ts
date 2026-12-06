@@ -139,7 +139,7 @@ export function checkLedger(plan: Plan, all: SpecRule[]): { errors: PlanIssue[];
     for (const work of new Set(e.works)) {
       ruleCounts.set(work, (ruleCounts.get(work) ?? 0) + 1);
       if (e.keep) kept.set(work, (kept.get(work) ?? 0) + 1);
-      if (e.pseudo) hasPseudo.add(work);
+      if (e.pseudo || e.decision) hasPseudo.add(work);
     }
     if ((e.works?.length ?? 0) > 3) warnings.push({ path: 'ledger.' + id + '.works', code: 'ledger-many-works', subject: id, message: id + ' 掛了超過三張工作卡，請確認分工' });
   }
@@ -464,6 +464,41 @@ export const linkTarget = (l: { target?: string; url?: string; text: string }) =
  * - 沿著連結往下追：主要規格的每一節、引用文件裡被依據鏈引到的每一節，裡面連到別份文件的連結，
  *   要嘛有依據鏈沿著它走下去，要嘛在 coverage.follows 寫不展開的理由。
  */
+/** Read the source link before looking at the conclusion. Section fragments can point outside this batch. */
+function sectionLinks(rule: SpecRule, index: DocIndex | undefined, rules: readonly SpecRule[]) {
+  const links = rule.display?.flatMap(part => 'link' in part ? [part.link] : []) ??
+    [...rule.text.matchAll(/\[[^\n]*?\]\(([^)\s]+)\)/g)].map(m => ({href:m[1], label:m[1]}));
+  const source = index?.docs[rule.doc];
+  return links.flatMap(link => {
+    const href = link.href ?? '';
+    const known = 'doc' in link && typeof link.doc === 'string' ? link.doc : undefined;
+    const stated = 'heading' in link && typeof link.heading === 'string' ? link.heading : undefined;
+    if (known && stated) return [{href,doc:known,heading:stated,group:undefined as string | undefined,label:stated}];
+    const url = URL.parse(href,source?.url || 'https://example.invalid/' + rule.doc);
+    if (!url?.hash) return [];
+    const indexed = source?.links.find(l => l.url === href && l.target)?.target;
+    const doc = known ?? indexed ?? (href.startsWith('#') ? rule.doc : Object.entries(index?.docs ?? {}).find(([,d]) => {
+      const base = d.url && URL.parse(d.url);
+      return base && base.origin === url.origin && (base.pathname === url.pathname
+        ? base.search === url.search : /\/\d+$/.test(base.pathname) && url.pathname.startsWith(base.pathname + '/'));
+    })?.[0]);
+    if (!doc) return [];
+    let fragment = url.hash.slice(1);
+    try { fragment = decodeURIComponent(fragment); } catch { /* keep opaque anchors for manual resolution */ }
+    const headings = index?.docs[doc]?.headings ?? [];
+    const matches = headings.filter(h => h.path === fragment || h.path.split(' › ').at(-1) === fragment);
+    const local = matches.filter(h => h.path.split(' › ')[0] === rule.heading.split(' › ')[0]);
+    const slug = (value:string) => value.trim().replace(/[\s_-]+/gu,'-');
+    const bySlug = headings.filter(h => slug(h.path.split(' › ').at(-1)!) === slug(fragment));
+    const localSlug = bySlug.filter(h => h.path.split(' › ')[0] === rule.heading.split(' › ')[0]);
+    const groupTargets = !fragment || matches.length || bySlug.length ? [] : rules.filter(r => r.doc === doc && r.text.startsWith(fragment+'**') && r.groups?.some(g => g.key === r.id));
+    const group = groupTargets.length === 1 ? groupTargets[0] : undefined;
+    const heading = headings.find(h => h.anchor === fragment)?.path ??
+      (local.length === 1 ? local[0].path : matches.length === 1 ? matches[0].path : localSlug.length === 1 ? localSlug[0].path : undefined) ?? group?.heading;
+    return [{href,doc,heading,group:group?.id,label:heading ?? fragment}];
+  });
+}
+
 export function checkTraces(plan: Plan, planDir: string, rules: SpecRule[] = []): { errors: PlanIssue[]; warnings: PlanIssue[] } {
   const uses = collectTraces(plan);
   const c = plan.coverage;
@@ -471,7 +506,7 @@ export function checkTraces(plan: Plan, planDir: string, rules: SpecRule[] = [])
   const warnings: PlanIssue[] = [];
   if (!c) {
     if (uses.length) errors.push({ path: 'coverage', message: '有依據鏈就要有 coverage：在 coverage.sources 列出規格原文' });
-    if (plan.ledger?.some((e) => e.references?.length)) errors.push({ path: 'coverage', message: '規則引用需要來源文件與章節索引' });
+    if (plan.ledger?.some((e) => e.references?.length) || rules.some(rule => sectionLinks(rule,undefined,rules).length)) errors.push({ path: 'coverage', message: '規則引用需要來源文件與章節索引' });
     return { errors, warnings };
   }
   const sources = new Set(c.sources);
@@ -493,6 +528,23 @@ export function checkTraces(plan: Plan, planDir: string, rules: SpecRule[] = [])
   const followed = new Set<string>();
   const allById = new Map(rules.map(r => [r.id,r]));
   const ruleById = new Map(selectReviewRules(plan, rules).map(rule => [rule.id, rule]));
+  const resolved = resolveLedger([...ruleById.values()],plan.ledger ?? []).entries;
+  for (const rule of ruleById.values()) {
+    const entry = resolved.get(rule.id);
+    if (!entry) continue;
+    const targets = sectionLinks(rule,index,rules);
+    for (const target of new Map(targets.map(t => [t.href || t.doc + t.heading,t])).values()) {
+      const applied = target.heading && entry.references?.some(ref => ref.doc === target.doc &&
+        (!target.group || ref.rules.some(id => allById.get(id)?.groups?.some(g => g.key === target.group))) &&
+        (ref.heading === target.heading || ref.heading.startsWith(target.heading + ' › ')));
+      if (!applied && !entry.referenceExceptions?.some(x => x.href === target.href) && !(entry.status === 'question' && entry.question))
+        errors.push({path:'ledger.'+rule.id+'.references',message:rule.id+' 引用了「'+target.label+'」；請列適用規則，或按原文連結列出待確認問題／不適用理由'});
+    }
+    if (entry.rule === rule.id) for (const x of entry.referenceExceptions ?? []) {
+      if (!targets.some(t => t.href === x.href))
+        errors.push({path:'ledger.'+rule.id+'.referenceExceptions',message:'找不到對應的原文章節連結 '+x.href});
+    }
+  }
   for (const entry of plan.ledger ?? []) {
     const rule = ruleById.get(entry.rule);
     if (!rule) continue;
@@ -500,7 +552,9 @@ export function checkTraces(plan: Plan, planDir: string, rules: SpecRule[] = [])
     for (const ref of entry.references ?? []) {
       const at = 'ledger.' + entry.rule + '.references';
       if (!docs.get(ref.doc)?.headings.has(ref.heading) ||
-          !index?.docs[rule.doc]?.links.some((l) => l.heading === rule.heading && l.target === ref.doc)) {
+          !(index?.docs[rule.doc]?.links.some((l) => l.heading === rule.heading && l.target === ref.doc) ||
+            sectionLinks(rule,index,rules).some(t => t.doc === ref.doc && t.heading &&
+              (ref.heading === t.heading || ref.heading.startsWith(t.heading + ' › '))))) {
         errors.push({ path: at, message: '來源章節沒有連到這份文件，或引用的章節不存在：' + ref.doc + ' › ' + ref.heading });
       }
       for (const id of Array.isArray(ref.rules) ? ref.rules : []) {

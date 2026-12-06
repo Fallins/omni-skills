@@ -33,7 +33,8 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
   p.works[0].dependsOn=[];
   p.works[1].dependsOn=[{id:'T1',later:true,note:'共用月曆入口'}];
   const rule={id:'S1-0001',doc:'main.md',heading:'日期',text:'顯示日期',hash:'abcd'};
-  p.ledger=[{rule:rule.id,works:['T1'],status:'add',change:'顯示日期',pseudo:'showDate()'}];
+  p.ledger=[{rule:rule.id,works:['T1'],status:'add',change:'顯示日期',pseudo:'showDate()',question:'Q1'},
+    {rule:'S1-0002',status:'question',question:'Q1'}];
   const api=p.apis.find(a=>a.id==='#2')!;
   api.spec='https://example.org/calendar';
   delete p.apis.find(a=>a.id==='#3')!.spec;
@@ -49,6 +50,19 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
   writeFileSync(file,renderHtml(p,{rules:[rule,{...rule,id:'S1-0002',heading:'月份',groups:[{key:'month',title:'跨月'}],text:'跨月日期'}],resourceWarnings:[],snapshots:{'#2':{spec:api.spec,html:snapshot,sourceVersion:'1',capturedAt:'2026-01-01'}}}));
   run('--allow-file-access','open',pathToFileURL(file).href);
   check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
+  await t.test('same question returns to the actual originating row; work and direct entry return to the map',()=>{
+    for(const id of ['rule-S1-0001','rule-S1-0002']){
+      assert.deepEqual(check(`(()=>{go('spec-map');const row=document.getElementById('${id}');row.querySelector('a[href="#Q1"]').click();
+        const q=document.querySelector('#Q1');const back=q.querySelector('[data-return-spec]');
+        const result=[location.hash,!!q.querySelector('a[href="#T1"]'),back?.getAttribute('href')];back?.click();
+        return [...result,location.hash,!!row.getClientRects().length]})()`),['#Q1',true,'#'+id,'#'+id,true]);
+    }
+    assert.equal(check(`(()=>{go('T1');document.querySelector('#T1 a[href="#Q1"]').click();return document.querySelector('#Q1 [data-return-spec]').hash})()`),'#spec-map');
+    run('open','about:blank');
+    run('open',pathToFileURL(file).href+'#Q1');
+    assert.equal(check("document.querySelector('#Q1 [data-return-spec]').hash"),'#spec-map');
+    check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
+  });
   await t.test('table Response folds independently even with non-JSON and restores both openers',()=>{
     for (const [id,tag] of [['po-flows','g'],['T1','a']]) {
       assert.deepEqual(check(`(async()=>{

@@ -1,3 +1,4 @@
+import {updateLines} from './plan-update-summary.ts';
 import { readFileSync } from 'node:fs';
 import {workResourceTables,workTableCss} from './plan-work-tables.ts';
 import { ruleAnnotations } from './plan-copy-render.ts';
@@ -215,6 +216,7 @@ function renderPlanMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; 
   if (opts.rules && plan.coverage?.reviewHeadings) push('> ' + reviewCount(plan, opts.rules));
   if (plan.ruleUpdates?.changes.length) push('> **'+R.revision+'** '+updateSummary(plan).replaceAll('<br>',' · '));
   else if (!plan.ruleUpdates && plan.revision) push(`> **本版變更（${plan.revision.label}）：**${plan.revision.changes}`);
+  if (plan.updateSummary && !opts.lint) push('', '## 本次更新', '', ...updateLines(plan.updateSummary).map(s => '- ' + esc(s).replace(/[\\\[\]*_`|]/g, c => '\\'+c)));
   if (plan.guide) push(`> **導讀：**[${plan.guide.label}](${plan.guide.href})`);
   push('');
 
@@ -384,7 +386,7 @@ function mdSection(s: Section): string[] {
   return [...mdFigure(s.figure), ...mdBlocks(s.blocks), ...mdSources(s.sources)];
 }
 
-type CardRule = { rule: SpecRule; entry: LedgerEntry };
+type CardRule = { rule: SpecRule; entry: LedgerEntry; citations?: SpecRule[] };
 const statusLabel = (status: LedgerEntry['status']) => R.status[status][0];
 const DESIGN_INSTRUCTION = '實作前讀完節點所有細節：顏色與 DSM token、間距、字級與字重、圓角、陰影、各狀態差異；不要用估計值';
 
@@ -398,13 +400,31 @@ function reviewCount(plan: Plan, all: SpecRule[]): string {
     (selected.length > count ? '（本批 ' + (selected.length-count) + ' 條）' : '');
 }
 
+function readerConclusions(plan: Plan): LedgerEntry[] {
+  return (plan.ledger ?? []).map(entry => {
+    const logic = entry.decision && plan.po?.logic.find(l => l.id === entry.decision);
+    const exceptions = entry.referenceExceptions?.map(x => (x.question ? '待確認 '+x.question : '不適用')+' · '+x.reason) ?? [];
+    if (!logic && !exceptions.length) return entry;
+    return {...entry, ...(logic ? {change:logic.purpose,pseudo:logic.id} : {}),
+      note:[entry.note,...exceptions].filter(Boolean).join('。') || undefined};
+  });
+}
+
+function decisionExamples(plan: Plan, work: Work): string[] {
+  const decisions = new Set(plan.ledger?.filter(e => e.works?.includes(work.id)).map(e => e.decision));
+  return (plan.po?.logic ?? []).filter(l => decisions.has(l.id)).flatMap(l =>
+    l.examples.map(ex => ex.input + ' → ' + ex.output));
+}
+
 function cardRows(plan: Plan, all?: SpecRule[]): CardRule[] {
   if (!all) throw new Error('有規則帳的工作卡需要傳入規則檔的 rules');
   const rules = selectReviewRules(plan, all);
-  const { entries } = resolveLedger(rules, plan.ledger ?? []);
+  const { entries } = resolveLedger(rules, readerConclusions(plan));
+  const byId = new Map(all.map(rule => [rule.id,rule]));
   return rules.flatMap((rule) => {
     const entry = entries.get(rule.id);
-    return entry ? [{ rule, entry }] : [];
+    const citations = entry?.references?.flatMap(ref => ref.rules.flatMap(id => byId.get(id) ?? []));
+    return entry ? [{ rule, entry, citations }] : [];
   });
 }
 
@@ -562,13 +582,14 @@ function fullRuleSections(rows: CardRule[]) {
 }
 
 function fullRuleList(plan: Plan, rows: CardRule[], anchors: boolean, includeEvidence = false, print = false, href = ''): string {
-  function renderRule({ rule, entry }: CardRule): string {
+  function renderRule({ rule, entry, citations }: CardRule): string {
     const fields = [
       entry.status === 'remove' ? changeText(entry) : entry.change,
       entry.now && '現況：' + entry.now.text, entry.keep && '要保留',
       entry.port && PORT_LABEL[entry.port], entry.question && entry.question + ' ' + questionTitle(plan, entry.question), entry.note,
-      ...(entry.references ?? []).map((r) => '引用：' + r.heading),
+      ...(entry.references ?? []).map((r) => '引用：' + r.heading + ' · ' + r.why),
     ].filter((s): s is string => typeof s === 'string' && !!s).map(literal);
+    for (const cited of citations ?? []) fields.push(esc(cited.id)+' '+ruleTextHtml(cited));
     fields.push(...(entry.design ?? []).map(nodeLink));
     if (entry.works?.length) fields.push('工作卡：' + entry.works.map((id) => literal(workName(plan, id))).join('、'));
     const update = updateFor(plan,rule.id);
@@ -764,7 +785,7 @@ function mdLedgerWork(plan: Plan, w: Work, rows: CardRule[], standalone: boolean
       (i.children?.length ? '<ul>' + i.children.map(point).join('') + '</ul>' : '') + '</li>';
     lines.push('**重點**', '', '<ul>' + w.keyPoints.map(point).join('') + '</ul>');
   }
-  lines.push('**驗收**', '', ...w.acceptance.map((a) => '- [ ] ' + mdLiteral(a)), '', '**風險**', '', mdLiteral(w.risk), '');
+  lines.push('**驗收**', '', ...[...w.acceptance,...decisionExamples(plan,w)].map((a) => '- [ ] ' + mdLiteral(a)), '', '**風險**', '', mdLiteral(w.risk), '');
   if (w.figure) lines.push(cardDetails('工作卡附圖（' + w.figure.images.length + ' 張）', mdFigure(w.figure).join('\n')));
   if (w.sources.length) lines.push(cardDetails('工作卡來源（' + w.sources.length + ' 筆）', mdSources(w.sources).join('\n')));
   if (includePo) lines.push(workSpecLinks(plan, w, planHref, true));
@@ -982,7 +1003,7 @@ ${
     : ''
 }
 ${plan.guide ? `<dt>導讀</dt><dd>${link(plan.guide.href ?? '', esc(plan.guide.label))}</dd>` : ''}
-</dl></header>`;
+</dl>${plan.updateSummary ? '<h2>本次更新</h2><ul>'+updateLines(plan.updateSummary).map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>' : ''}</header>`;
   const specMap = rules && plan.ledger ? ledgerSpecPage(plan, rules, coverage, print)
     : coverage && plan.coverage?.sections ? specMapPage(plan, coverage, print) : '';
   const howTo = specMap && !plan.ledger ? [...HOW_TO_READ, SPEC_MAP_HOW_TO] : readingGuide(plan);
@@ -1075,7 +1096,7 @@ ${
 }`;
     const acceptance = `<h3>${rows ? '驗收條件' : '驗收'}</h3><ul class="checks" data-block="acceptance"${attrListPath(`${wp}.acceptance`)}>${w.acceptance
       .map((a, j) => `<li><input type="checkbox" disabled> ${wrapText(inline(a), `${wp}.acceptance[${j}]`)}</li>`)
-      .join('')}</ul>
+      .join('')}${decisionExamples(plan,w).map(a => '<li><input type="checkbox" disabled> '+literal(a)+'</li>').join('')}</ul>
 <h3>${rows ? '工作風險' : '風險'}</h3><p data-block="risk"${attrPath(`${wp}.risk`)}>${inline(w.risk)}</p>`;
     const sources = htmlSources(w.sources);
     let card: string;
@@ -1170,7 +1191,7 @@ ${
 <dt>問誰</dt><dd${attrPath(`${qp}.who`)}>${inline(q.who)}</dd><dt>影響</dt><dd>${impact}</dd>${
             q.background ? `<dt>背景</dt><dd${attrPath(`${qp}.background`)}>${inline(q.background)}</dd>` : ''
           }
-<dt>解除</dt>${resolveHtml}<dt>可先做</dt><dd${attrPath(`${qp}.canDoNow`)}>${inline(q.canDoNow)}</dd></dl></div>`;
+<dt>解除</dt>${resolveHtml}<dt>可先做</dt><dd${attrPath(`${qp}.canDoNow`)}>${inline(q.canDoNow)}</dd></dl>${specMap ? '<p><a data-return-spec href="#spec-map">回規格確認對照</a></p>' : ''}</div>`;
         })
         .join('')}`;
     }
@@ -1323,14 +1344,21 @@ const LEDGER_MAP_CSS = `
 .no-js .rule-filters,.no-js [data-ledger-map] .sm-progress,.no-js [data-ledger-map] .sm-done{display:none}
 .rule-section,.rule-row{padding:0;overflow-wrap:anywhere;min-width:0}
 .rule-section .sm-head{font-weight:var(--normal);gap:var(--s1) var(--s2)}
-.rule-section>.sm-head::before,.rule-group::before{content:'▸';color:var(--muted)}.rule-section[open]>.sm-head::before,.rule-group[aria-expanded=true]::before{content:'▾'}
+.rule-section>.sm-head::before,.group-line::before{content:'▸';color:var(--muted)}.rule-section[open]>.sm-head::before,.rule-group[aria-expanded=true] .group-line::before{content:'▾'}
 .rule-section .sm-title{font-weight:var(--medium)}.rule-stats,.rule-group small{color:var(--muted);font-size:var(--small);font-weight:var(--normal)}
 .card-source-group[data-source-parent]:not([data-source-parent=""]){margin-inline-start:calc(var(--source-depth, 1) * var(--s3))}
 .review-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--s2);padding:var(--s2) var(--s3);border-top:1px solid var(--line);background:var(--soft)}
 .review-heading[data-original]{grid-template-columns:minmax(0,1fr) auto auto}
 @media(min-width:801px){[data-removed] .rule-summary>span:nth-child(2){grid-column:span 2}}
-.review-heading>details{min-width:0;margin:0;padding:0;border:0}.review-heading label{white-space:nowrap}.review-heading input{flex:none}.review-group.done>.review-heading{background:var(--soft)}
-.review-group[data-group-path]:not([data-group-path=""]) .sm-title{padding-left:var(--s2)}
+.review-heading>details{min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent}.review-heading label{white-space:nowrap}.review-heading input{flex:none}
+.review-group[data-source-parent]:not([data-source-parent=""])>.review-heading{--group-step:var(--s6);background:var(--paper)}
+@media(max-width:800px){.review-group[data-source-parent]:not([data-source-parent=""])>.review-heading{--group-step:var(--s4)}}
+/* Keep space for long titles even in a deeply nested outline. */
+.review-group:not([data-source-parent=""])>.review-heading>details{margin-inline-start:min(calc(var(--source-depth) * var(--group-step)),calc(45% * var(--source-depth) / (var(--source-depth) + 2)))}
+.review-heading>details>.rule-group{background:transparent;border:0;margin:0;padding-block:var(--s1);list-style:none}
+.group-line{position:relative;display:grid;min-width:0;max-inline-size:100%;grid-template-columns:auto minmax(0,1fr);gap:var(--s2);align-items:baseline}
+.review-group:not([data-source-parent=""])>.review-heading .group-line::after{content:'';position:absolute;inset-inline-start:calc(-1 * var(--s3));inset-block-start:0;inline-size:var(--s2);block-size:.85em;border-inline-start:var(--hairline) solid var(--line);border-block-end:var(--hairline) solid var(--line)}
+.group-context{grid-column:1/-1;color:var(--muted);font-size:var(--small);font-weight:var(--normal);padding-inline-start:min(calc(var(--source-depth) * var(--group-step)),25%)}
 .rule-group{min-width:0;flex:1;text-align:start;display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s1) var(--s2);border:0;background:none;color:var(--ink);font:inherit;font-weight:var(--medium);cursor:pointer}
 .rule-group small{margin-inline-start:auto;text-align:end}.review-body{padding:var(--s2) var(--s3)}
 .gallery.review-media{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s3);padding:0}
@@ -1383,12 +1411,17 @@ function planPager(): void {
   }
   const pages = Array.from(document.querySelectorAll<HTMLElement>('main > .page'));
   const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.toc a'));
-  const show = (id: string): boolean => {
+  const show = (id: string, origin?: string): boolean => {
     const target = id ? document.getElementById(id) : null;
     const page = target?.closest<HTMLElement>('.page') ?? (id ? null : pages[0]);
     if (!page) return false;
     for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))
       if (!target || !dialog.contains(target)) dialog.close();
+    // The return destination belongs to this visit, even if several rows share one question.
+    for (const back of page.querySelectorAll<HTMLAnchorElement>('[data-return-spec]')) {
+      const row = origin && target === back.closest('.question') ? document.getElementById(origin) : null;
+      back.setAttribute('href',row?.matches('#spec-map [data-rule-id]') ? '#'+row.id : '#spec-map');
+    }
     for (const p of pages) p.classList.toggle('active', p === page);
     for (const a of links) a.classList.toggle('current', a.getAttribute('href') === `#${page.id}`);
     if (target && target !== page) {
@@ -1415,17 +1448,22 @@ function planPager(): void {
     const anchor = (event.target as Element | null)?.closest?.('a[href^="#"]');
     if (!anchor || anchor.hasAttribute('data-api')) return;
     const id = anchor.getAttribute('href')?.slice(1) ?? '';
-    if (!show(id)) return;
+    const origin = anchor.closest<HTMLElement>('#spec-map [data-rule-id]')?.id;
+    if (!show(id, origin)) return;
     event.preventDefault();
     try {
-      window.history.pushState(null, '', `#${id}`);
+      window.history.pushState(origin ? {question:id, origin} : null, '', `#${id}`);
     } catch {
       // 沙箱框架可能不准改網址，切頁不受影響
     }
   });
-  window.addEventListener('popstate', () => void show(fromUrl()));
-  window.addEventListener('hashchange', () => void show(fromUrl()));
-  if (!show(fromUrl())) show('');
+  const showLocation = () => {
+    const id = fromUrl(), visit = window.history.state;
+    return show(id, visit?.question === id ? visit.origin : undefined);
+  };
+  window.addEventListener('popstate', showLocation);
+  window.addEventListener('hashchange', showLocation);
+  if (!showLocation()) show('');
 
   const box = document.getElementById('reader-gallery') as HTMLDialogElement;
   if (!box) return;
@@ -1812,9 +1850,22 @@ function groupMedia(rows: SpecRule[], entries: Map<string, LedgerEntry>, images:
 /** 與 HTML 小標頁共用相同的來源圖與設計版本配對；未被本批規則引用的圖冊項目不算。 */
 export function reviewImageFiles(plan: Plan, all: SpecRule[], images: readonly ImageEntry[]): string[] {
   const rules = selectReviewRules(plan, all);
-  const { entries } = resolveLedger(rules, plan.ledger ?? []);
+  const { entries } = resolveLedger(rules, readerConclusions(plan));
   const { originals, designs } = groupMedia(rules, entries, images);
   return [...new Set([...originals.keys(), ...designs.keys()])];
+}
+
+/** Work cards can consume the same bytes through a figure, a bound node or a ledger group. */
+export function workImageFiles(plan: Plan, all: SpecRule[], images: readonly ImageEntry[]): Record<string,string[]> {
+  const rows = plan.ledger ? cardRows(plan, all) : [];
+  return Object.fromEntries(plan.works.map(work => {
+    const view = cardProjection(work, rows);
+    const files = new Set(work.figure?.images.map(image => image.src));
+    for (const ref of [...view.boundNodes, ...view.designRules.keys()])
+      for (const image of designImages(ref, images)) files.add(image.file);
+    for (const row of view.rows) for (const image of row.rule.media ?? []) files.add(image.src);
+    return [work.id,[...files]];
+  }));
 }
 
 function reviewMedia(group: ReviewGroup, groups: Map<string,ReviewGroup>, entries: Map<string, LedgerEntry>, print: boolean, card = false): string {
@@ -1871,7 +1922,7 @@ function removedList(plan: Plan, removed: RuleUpdate[]): string {
 
 function ledgerSpecPage(plan: Plan, all: SpecRule[], coverage: CoverageInput | undefined, print: boolean): string {
   const rules = selectReviewRules(plan, all);
-  const { entries } = resolveLedger(rules, plan.ledger ?? []);
+  const { entries } = resolveLedger(rules, readerConclusions(plan));
   const byId = new Map(rules.map(r => [r.id, r]));
   const sections = grouped(rules, r => ledgerSectionKey(r.doc, r.heading));
   const originals = rules === all ? sections : grouped(all, r => ledgerSectionKey(r.doc, r.heading));
@@ -1942,7 +1993,7 @@ function ledgerSpecPage(plan: Plan, all: SpecRule[], coverage: CoverageInput | u
     }
     const counts = stats(reference);
     const stat = group.descendants.length + ' 條 · ' + stats(group.descendants);
-    const header = groupHeader(title, stat, id, group.key, print, original);
+    const header = groupHeader(title, stat, id, group.key, print, original, group.parents.map(parent => groupsById.get(parent)!.title));
     const changes = actionable.length ? '<div class="review-changes">' + ruleColumnHead('current') +
       actionable.map(r => renderRow(r, group)).join('') + '</div>' : '';
     const list = reference.map(r => renderRow(r, group)).join('');
@@ -2093,6 +2144,7 @@ function ledgerMapFilters(): void {
     box: el.querySelector<HTMLInputElement>('.sm-done')!,
     body: el.querySelector<HTMLElement>('.review-body')!,
     toggle: el.querySelector<HTMLButtonElement>('[data-rule-group]')!,
+    context: el.querySelector<HTMLElement>('.group-context'),
     changes: el.querySelector<HTMLElement>('.review-changes'),
     extra: el.querySelector<HTMLElement>('.review-more'),
     rows: Array.from(el.querySelectorAll<HTMLElement>('[data-rule-id]')),
@@ -2100,6 +2152,7 @@ function ledgerMapFilters(): void {
   const open = new Set<string>();
   const empty = map.querySelector<HTMLElement>('.rule-empty')!;
   let filter = 'all';
+  let arrival: string | undefined;
   function matches(row: HTMLElement): boolean { return row.dataset.ruleFilters!.split(' ').includes(filter); }
   function matchingGroups(): Set<string> {
     const matching = new Set<string>();
@@ -2113,6 +2166,7 @@ function ledgerMapFilters(): void {
     for (const g of groups) {
       if (visible.has(g.el.id)) visibleSections.add(g.section);
       g.el.hidden = !visible.has(g.el.id) || g.parents.some(id => !open.has(id));
+      if (g.context) g.context.hidden = filter === 'all' && arrival !== g.el.id;
       g.body.hidden = !open.has(g.el.id);
       g.toggle.setAttribute('aria-expanded', String(!g.body.hidden));
       g.toggle.parentElement!.toggleAttribute('open', !g.body.hidden);
@@ -2132,6 +2186,7 @@ function ledgerMapFilters(): void {
   }
   function focusGroup(group?: typeof groups[number]): void {
     if (!group) return;
+    arrival = group.el.id;
     for (const key of [...group.parents,group.el.id]) open.add(key);
     if (group.section instanceof HTMLDetailsElement) group.section.open = true;
   }
@@ -2144,6 +2199,7 @@ function ledgerMapFilters(): void {
   }
   for (const button of buttons) button.addEventListener('click', () => {
     filter = button.dataset.ruleFilter!;
+    arrival = undefined;
     paint();
   });
   map.querySelector('[data-ui="continue"]')?.addEventListener('click', event => {

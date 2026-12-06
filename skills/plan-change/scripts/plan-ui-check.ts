@@ -197,7 +197,11 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
       if (own || n.children.length !== 2 || label?.tag !== 'span' || !contents(label).trim() || image?.tag !== 'img')
         fail('thumbnail-label', n, '縮圖須先列標籤，再列圖片');
     }
-    for (const [rule, re] of Object.entries(machine)) if (re.test(own)) fail(rule, n, own);
+    for (const [rule, re] of Object.entries(machine)) {
+      // Contract identifiers may legitimately contain words such as 'info' or 'status'.
+      const visible = rule === 'internal-word' ? own.replace(/\b(?:request|response|event|header)(?:\.[A-Za-z_]\w*(?:\[\])?)+/g,'') : own;
+      if (re.test(visible)) fail(rule, n, own);
+    }
     // The receipt can retain a digest. A reader should not have to read it in the main narrative.
     const supporting = closest(n, el => el.tag === 'details' || el.tag === 'pre' || inDialog(el) || cls(el, 'ui-panel'));
     if (!supporting && /\b(?:[a-f\d]{40}|[a-f\d]{64})\b/i.test(own)) fail('primary-hash', n, own);
@@ -637,7 +641,13 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
       const groups = all('[data-review-group]', section);
       const hidden = groups.map(g => g.hidden);
       groups.forEach(g => { g.hidden = false; });
+      const bodies = all<HTMLElement>('.review-body', section);
+      const bodyHidden = bodies.map(body => body.hidden);
+      bodies.forEach(body => { body.hidden = false; });
       let expected: number[] | undefined;
+      const atDepth = new Map<number,{arrow:number; title:number}>();
+      let bodyStart: number | undefined, bodyEnd: number | undefined;
+      let rootBackground: string | undefined;
       for (const group of groups) {
         const header = group.querySelector<HTMLElement>('.review-heading');
         const label = header?.querySelector('label'), box = label?.querySelector('input');
@@ -655,11 +665,40 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
             expected?.some((v,i)=>Math.abs(v-values[i])>1))
           fail('group-alignment','#'+group.id+' .review-heading','分組列寬、統計或已核對未對齊');
         expected ??= values;
+        const depth = group.dataset.groupPath?.split(' ').filter(Boolean).length ?? 0;
+        const line = title.querySelector('.group-line'), name = title.querySelector('.sm-title');
+        const body = group.querySelector('.review-body')?.getBoundingClientRect();
+        if (!line || !name || !body) {
+          fail('group-hierarchy','#'+group.id,'缺少分組箭頭、標題或正文');
+          continue;
+        }
+        const arrow = line.getBoundingClientRect().left, nameStart = name.getBoundingClientRect().left;
+        const same = atDepth.get(depth), parent = atDepth.get(depth-1);
+        const branch = getComputedStyle(line,'::after');
+        if (!depth) rootBackground = css.backgroundColor;
+        const insetBackground = [title,title.parentElement!].some(el => {
+          const background = getComputedStyle(el).backgroundColor;
+          return background !== 'rgba(0, 0, 0, 0)' && background !== css.backgroundColor;
+        });
+        if ((same && (Math.abs(same.arrow-arrow)>1 || Math.abs(same.title-nameStart)>1)) ||
+            (depth && (!parent || insetBackground || rootBackground===css.backgroundColor || arrow<=parent.arrow+1 || nameStart<=parent.title+1 ||
+              !parseFloat(branch.borderInlineStartWidth) || !parseFloat(branch.borderBottomWidth))) ||
+            (bodyStart !== undefined && (Math.abs(body.left-bodyStart)>1 || Math.abs(body.right-bodyEnd!)>1)))
+          fail('group-hierarchy','#'+group.id,'母子組箭頭與標題需逐層內移、同層對齊，分支可見，正文全寬');
+        atDepth.set(depth,{arrow,title:nameStart});
+        bodyStart ??= body.left; bodyEnd ??= body.right;
       }
+      bodies.forEach((body,i) => { body.hidden = bodyHidden[i]; });
       groups.forEach((g,i) => {g.hidden = hidden[i];});
       if (section instanceof HTMLDetailsElement) section.open = wasOpen;
     }
     const groups=all('[data-review-group]',map);
+    const pathMatches = (group:HTMLElement) => {
+      const path = (group.dataset.groupPath ?? '').split(' ').filter(Boolean);
+      const label = group.querySelector<HTMLElement>('.group-context');
+      const expected = path.map(id => document.getElementById(id)?.querySelector('[data-group-title]')?.getAttribute('data-group-title')).join(' › ');
+      return !!label?.getBoundingClientRect().height && label.textContent === expected;
+    };
     for(const g of groups.slice(0,2)) {
       const toggle=g.querySelector<HTMLElement>('[data-rule-group]');
       if(toggle?.getAttribute('aria-expanded')==='false')toggle.click();
@@ -688,6 +727,21 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
       if(folds()!==f||flags()!==c||Math.abs(scrollY-y)>1||opts.some(o=>(b===o)!==(o.getAttribute('aria-pressed')==='true'))||
         rows.some(e=>e.hidden===matches(e))||map.querySelector<HTMLElement>('.rule-empty')?.hidden===zero)
         fail('filter-state','[data-rule-filter="'+key+'"]','篩選列、空狀態或原有閱讀位置不一致');
+      for (const group of groups.filter(g=>g.dataset.groupPath && g.getBoundingClientRect().height)) {
+        const context = group.querySelector<HTMLElement>('.group-context');
+        if (key==='all' ? context?.getBoundingClientRect().height : !pathMatches(group))
+          fail('group-context','#'+group.id,'篩選時須顯示完整母組路徑，回到全部後省略');
+      }
+    }
+    const nested = groups.find(g=>g.dataset.groupPath?.includes(' ')) ?? groups.find(g=>g.dataset.groupPath);
+    if (nested) {
+      const previous = groups.slice(0,groups.indexOf(nested)).flatMap(g=>all<HTMLInputElement>('input.sm-done:not(:checked)',g));
+      previous.forEach(box=>box.click());
+      const advance=map.querySelector<HTMLButtonElement>('[data-ui="continue"]');
+      advance?.click();
+      if (advance?.getAttribute('aria-controls')!==nested.id || !pathMatches(nested))
+        fail('group-context','#'+nested.id,'續讀子組時須顯示完整母組路徑');
+      previous.forEach(box=>box.click());
     }
     const rows=all<HTMLElement>('.review-changes .rule-row',map);
     const a=rows.find(r=>r.nextElementSibling?.matches('.rule-row')), b=a?.nextElementSibling;
