@@ -42,7 +42,11 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
   p.po!.copy.push({ ...p.po!.copy[0], id:'K2', before:'今天', after:'今天',
     keys:{web:'calendar.today',app:'calendar_today'},change:{web:'reuse',app:'reuse'} });
   p.works[0].resourceReview!.translations=['K1','K2'];
-  writeFileSync(file,renderHtml(p,{rules:[rule],resourceWarnings:[],snapshots:{'#2':{spec:api.spec,html:snapshot,sourceVersion:'1',capturedAt:'2026-01-01'}}}));
+  p.ledger[0].annotations = [
+    { mark:'suggest', text:'打開月曆時選取本日。', label:'顯示', copyIds:['K2'] },
+    { mark:'done', text:'跨月行為同', ruleRef:{ id:'S1-0002', title:'跨月日期' } },
+  ];
+  writeFileSync(file,renderHtml(p,{rules:[rule,{...rule,id:'S1-0002',heading:'月份',groups:[{key:'month',title:'跨月'}],text:'跨月日期'}],resourceWarnings:[],snapshots:{'#2':{spec:api.spec,html:snapshot,sourceVersion:'1',capturedAt:'2026-01-01'}}}));
   run('--allow-file-access','open',pathToFileURL(file).href);
   check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
   await t.test('table Response folds independently even with non-JSON and restores both openers',()=>{
@@ -95,6 +99,43 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
         getComputedStyle(cell,'::before').content, getComputedStyle(cell).fontSize,
         document.documentElement.scrollWidth<=innerWidth];
     })()`),[true,true,'po-copy','"用途"','14px',true]);
+  });
+  await t.test('rule to shared wording and back to a collapsed card reveals the exact rows', () => {
+    assert.deepEqual(check(`(() => {
+      const shared = document.getElementById('po-K2');
+      const card = document.getElementById('work-T1-K2');
+      shared.closest('details').open = false;
+      card.closest('details').open = false;
+      go('spec-map');
+      const link = document.querySelector('#rule-S1-0001 a[href="#po-K2"]');
+      link.click();
+      const visible = row => row.closest('details').open && row.closest('.page.active') !== null &&
+        row.getBoundingClientRect().top < innerHeight && row.getBoundingClientRect().bottom > 0;
+      const found = visible(shared) && location.hash === '#po-K2';
+      shared.querySelector('a[href="#work-T1-K2"]').click();
+      return [link.textContent, found, visible(card), location.hash];
+    })()`), ['文案 K2', true, true, '#work-T1-K2']);
+  });
+  await t.test('annotations align across labels and named references reveal collapsed rows', () => {
+    for (const width of [1024,375]) {
+      run('set','viewport',String(width),'900');
+      assert.deepEqual(check(`(() => {
+        go('spec-map');
+        const source = document.querySelector('#rule-S1-0001');
+        source.dispatchEvent(new CustomEvent('show-ledger-target', { bubbles:true }));
+        const [a,b] = [...source.querySelectorAll('.annotation-text')].map(e=>e.getBoundingClientRect());
+        const copy = source.querySelector('.annotation-copy').getBoundingClientRect();
+        const label = source.querySelector('.rule-annotation>b').getBoundingClientRect();
+        const target = document.querySelector('#rule-S1-0002');
+        target.closest('details').open = false;
+        source.querySelector('a[data-rule-ref]').click();
+        const box = target.getBoundingClientRect();
+        return [a.x === b.x && a.x === copy.x && copy.top >= a.bottom,
+          innerWidth < 480 ? label.bottom <= a.top : label.right < a.x,
+          location.hash, !target.closest('details:not([open])') && box.top < innerHeight && box.bottom > 0,
+          document.documentElement.scrollWidth <= innerWidth];
+      })()`), [true,true,'#rule-S1-0002',true,true]);
+    }
   });
   await t.test('thirty independent starts keep every label inside the diagram after resizing',()=>{
     const graph = renderGraphSvg(Array.from({length:30},(_,i)=>({

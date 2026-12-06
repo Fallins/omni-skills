@@ -257,6 +257,14 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         last = rank;
       }
     }
+    if (has(n, 'data-rule-ref')) {
+      const ref = n.attrs['data-rule-ref'];
+      const id = 'rule-' + ref;
+      const targets = ids.get(id) ?? [];
+      if (n.tag !== 'a' || n.attrs.href !== '#' + id || targets.length !== 1 ||
+          targets[0].attrs['data-rule-id'] !== ref || !closest(targets[0], el => el.attrs.id === 'spec-map'))
+        fail('rule-ref-target', n, n.attrs['data-rule-source'] + ' 引用的 ' + ref + ' 無法定位到唯一條目');
+    }
     if (has(n,'data-review-resources')) {
       const page=closest(n,el=>pages.has(el));
       if (!page || !nodes.some(el=>has(el,'data-work-resources') && closest(el,p=>pages.has(p))===page))

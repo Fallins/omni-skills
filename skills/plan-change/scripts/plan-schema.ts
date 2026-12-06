@@ -180,6 +180,14 @@ export interface Evidence {
 const LEDGER_STATUSES = ['add', 'change', 'remove', 'same', 'visual', 'other-port', 'question', 'info'] as const;
 export interface LedgerEntry {
   rule: string;
+  annotations?: {
+    mark: Mark;
+    text: string;
+    copyIds?: string[];
+    ruleRef?: { id: string; title: string; suffix?: string };
+    label?: string;
+    when?: string;
+  }[];
   covers?: 'children';
   status: (typeof LEDGER_STATUSES)[number];
   kind?: 'logic' | 'content';
@@ -395,6 +403,7 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
   const workIds = new Set((plan.works ?? []).map((w) => w.id));
   const questionIds = new Set((plan.questions ?? []).map((q) => q.id));
   const logicIds = new Set(plan.po?.logic?.map((l) => l.id));
+  const copyIds = new Set(Array.isArray(plan.po?.copy) ? plan.po.copy.map(c => c?.id) : []);
   const requiredText = (path: string, value: unknown) => {
     if (!hasText(value)) fail(path, '要填非空字串');
     else if (ABS_PATH_RE.test(value)) fail(path, '不能含本機絕對路徑');
@@ -413,6 +422,38 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
     const at = 'ledger[' + i + ']';
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { fail(at, '要是規則結論'); continue; }
     requiredText(at + '.rule', entry.rule);
+    if (entry.annotations !== undefined) {
+      if (!Array.isArray(entry.annotations)) fail(at + '.annotations', '規則補充要填陣列');
+      else entry.annotations.forEach((annotation, index) => {
+        const path = at + '.annotations[' + index + ']';
+        if (!annotation || !MARKS.includes(annotation.mark)) {
+          fail(path, '要標明已確認規則、建議做法或待確認');
+          return;
+        }
+        for (const key of Object.keys(annotation))
+          if (!['mark', 'text', 'copyIds', 'label', 'when', 'ruleRef'].includes(key)) fail(path + '.' + key, '未知的規則補充欄位');
+        requiredText(path + '.text', annotation.text);
+        if (annotation.ruleRef !== undefined) {
+          const ref = annotation.ruleRef;
+          const at = path + '.ruleRef (' + entry.rule + ')';
+          if (!ref || typeof ref.id !== 'string' || !/^[a-z\d_.-]+$/i.test(ref.id) || ref.id === entry.rule)
+            fail(at, '請引用可定位的其他條目');
+          requiredText(at + '.title', ref?.title);
+          if (ref?.suffix !== undefined) requiredText(at + '.suffix', ref.suffix);
+          for (const key of Object.keys(ref ?? {}))
+            if (!['id', 'title', 'suffix'].includes(key)) fail(at, '未知欄位 ' + key);
+        }
+        if (typeof annotation.text === 'string' &&
+            (/\bK\d+\b/.test(annotation.text) || /^(沿用|參考|同上)[。\s]*$/.test(annotation.text.trim())))
+          fail(path + '.text', '請寫使用情境與行為，文案編號填入 copyIds');
+        if (annotation.label !== undefined) requiredText(path + '.label', annotation.label);
+        if (annotation.when !== undefined) requiredText(path + '.when', annotation.when);
+        if (annotation.copyIds !== undefined || annotation.label !== undefined || annotation.when !== undefined) {
+          for (const id of list(path + '.copyIds', annotation.copyIds, true))
+            if (!copyIds.has(id)) fail(path + '.copyIds', '本版 po.copy 找不到 ' + id);
+        }
+      });
+    }
     if (!LEDGER_STATUSES.includes(entry.status)) fail(at + '.status', '未知的規則結論');
     if (entry.covers !== undefined && entry.covers !== 'children') fail(at + '.covers', '只能填 children');
     if (entry.kind !== undefined && entry.kind !== 'logic' && entry.kind !== 'content') fail(at + '.kind', '只能填 logic 或 content');

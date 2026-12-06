@@ -119,13 +119,18 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
       ...scope.flows.flatMap((f) => f.steps.flatMap((step) => step.apis ?? [])),
       ...(plan.po.backend?.mappings ?? []).filter((m) => ownedFields.has(m.field)).map((m) => m.api),
     ];
-    const required = { translations: new Set(scope.copy.map((c) => c.id)), apis: new Set(apiRefs) };
+    const required = {
+      translations: new Set(copies.filter(c => c.work === work.id).map(c => c.id)),
+      apis: new Set(apiRefs),
+    };
+    for (const entry of ownEntries)
+      for (const annotation of entry.annotations ?? [])
+        for (const id of annotation.copyIds ?? []) required.translations.add(id);
     const words = new Set(evidence.split(/[^\w./{}-]+/));
     for (const copy of copies) {
       if (Object.values(copy.keys).some((key) => key && words.has(key))) required.translations.add(copy.id);
     }
     for (const mark of evidence.matchAll(/(?<![\w/#])#\d+(?![\w])/g)) required.apis.add(mark[0]);
-    for (const mark of evidence.matchAll(/\bK\d+\b/g)) required.translations.add(mark[0]);
     for (const key of evidence.matchAll(/\b(?:t|translate|i18n)\(\s*['"]([\w.-]+)['"]/g)) {
       const item = copies.find((c) => Object.values(c.keys).includes(key[1]));
       required.translations.add(item?.id ?? key[1]);
@@ -189,7 +194,7 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
             else warnings.push({path:`works[${i}].resourceReview.translations`,code:'copy-owner-unverified',
               subject:work.id+':'+id,message:`未驗證 ${id} · ${work.id} 未提供此 key 的使用依據，登記卡為 ${c.work}`});
           }
-          if (!specified(c.when) || !specified(c.after)) fail(id + ' 缺少顯示時機或實際文案');
+          if (!specified(c.when) || (c.after !== null && !specified(c.after))) fail(id + ' 缺少顯示時機或實際文案');
           for (const port of work.ports ?? []) {
             if (!c.change[port] || (c.keyStatus === 'ready' && !text(c.keys[port])))
               fail(id + ' 缺少 ' + port + ' 的變動或 key');

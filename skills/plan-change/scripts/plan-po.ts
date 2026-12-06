@@ -176,7 +176,7 @@ export interface PoCopy {
   screen: string;
   name: string;
   before?: string;
-  after: string;
+  after: string | null;
   /** 什麼情況用，可寫 M3.rewardType = 0 這種欄位條件 */
   when?: string;
   change: Partial<Record<Port, CopyChange>>;
@@ -189,7 +189,7 @@ export interface PoCopy {
 export function partitionCopy(items: PoCopy[], ports: Port[], unverified: (id: string) => boolean = () => false) {
   const main: PoCopy[] = [], reused: PoCopy[] = [];
   for (const item of items) {
-    const reference = item.keyStatus === 'ready' && item.before === item.after && ports.length > 0 &&
+    const reference = item.after !== null && item.keyStatus === 'ready' && item.before === item.after && ports.length > 0 &&
       ports.every(p => item.change[p] === 'reuse' && !!item.keys[p]?.trim()) && !unverified(item.id);
     (reference ? reused : main).push(item);
   }
@@ -272,6 +272,7 @@ export const PO_WARNING_CODES = {
   'data-error-undefined': 'ask',
   'failure-open': 'ask',
   'copy-key-pending': 'ask',
+  'copy-text-pending': 'ask',
   'backend-unmapped': 'ask',
   'screen-no-data': 'fix',
   'push-not-ws': 'fix',
@@ -648,20 +649,27 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     workRef(`${at}.work`, c?.work, false);
     if (!screens.has(c?.screen)) err(`${at}.screen`, `畫面 ${c?.screen} 不存在`);
     text(`${at}.name`, c?.name);
-    text(`${at}.after`, c?.after, { ids: false });
+    if (c?.after !== null) text(`${at}.after`, c?.after, { ids: false });
     text(`${at}.before`, c?.before, { optional: true, ids: false });
     text(`${at}.when`, c?.when, { optional: true, ids: false });
     text(`${at}.note`, c?.note, { optional: true });
     oneOf(`${at}.keyStatus`, c?.keyStatus, ['ready', 'pending'] as const);
+    if (!c?.keys || typeof c.keys !== 'object' || Array.isArray(c.keys))
+      err(at + '.keys', '要填各端 key，尚未取得時填空物件');
     for (const p of ports) {
       const ch = c?.change?.[p];
       if (!ch) err(`${at}.change.${p}`, `${c?.name ?? ''}沒寫 ${PORT_LABEL[p]} 要沿用、改文案還是新增 key`);
       else oneOf(`${at}.change.${p}`, ch, COPY_CHANGES);
-      if (ch && ch !== 'new' && c?.before === undefined) err(at, `${c.name}在 ${PORT_LABEL[p]} 不是新增 key，要寫現況文案（before）`);
+      if (ch && ch !== 'new' && c?.after !== null && c?.before === undefined) err(at, `${c.name}在 ${PORT_LABEL[p]} 不是新增 key，要寫現況文案（before）`);
+      const key = c?.keys?.[p];
+      if (key !== undefined && !(c.keyStatus === 'pending' && key === ''))
+        text(at + '.keys.' + p, key, { ids: false });
       if (c?.keyStatus === 'ready' && !c.keys?.[p]) err(`${at}.keys.${p}`, `${c.name}標了 key 已交付，但沒有 ${PORT_LABEL[p]} key`);
     }
     if (!c) return;
     if (c.keyStatus === 'pending') warn(at, `${c.name}的翻譯 key 還沒交付；列成待確認問題`, 'copy-key-pending', c.id);
+    if (c.after === null) warn(at, c.name + '的畫面文案待確認', 'copy-text-pending', c.id);
+    if (typeof c.after !== 'string') return;
     const changes = ports.map((p) => c.change?.[p]).filter(Boolean);
     if (c.before !== undefined && changes.every((x) => x === 'reuse') && c.before !== c.after) warn(at, `${c.name}標沿用，但現況和調整後文案不同`, 'copy-reuse-differs', c.id);
     if (c.before !== undefined && changes.includes('change') && c.before === c.after) warn(at, `${c.name}標改文案，但現況和調整後文案一樣`, 'copy-change-same', c.id);

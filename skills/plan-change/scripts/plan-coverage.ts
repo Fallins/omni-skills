@@ -101,7 +101,7 @@ export function resolveLedger(rules: readonly SpecRule[], ledger: readonly Ledge
   return { entries, errors };
 }
 
-export const LEDGER_WARNING_CODES = { 'ledger-handoff': 'fix', 'ledger-large-work': 'fix', 'ledger-questions': 'ask', 'ledger-many-works': 'fix', 'ledger-keep-no-pseudo': 'fix' } as const;
+export const LEDGER_WARNING_CODES = { 'ledger-legacy-copy': 'fix', 'ledger-handoff': 'fix', 'ledger-large-work': 'fix', 'ledger-questions': 'ask', 'ledger-many-works': 'fix', 'ledger-keep-no-pseudo': 'fix' } as const;
 
 export function checkLedger(plan: Plan, all: SpecRule[]): { errors: PlanIssue[]; warnings: PlanIssue[] } {
   const rules = selectReviewRules(plan, all);
@@ -117,6 +117,22 @@ export function checkLedger(plan: Plan, all: SpecRule[]): { errors: PlanIssue[];
   const kept = new Map<string, number>();
   const hasPseudo = new Set<string>();
   const ruleCounts = new Map<string, number>();
+  for (const e of plan.ledger ?? []) {
+    for (const [index, annotation] of (e.annotations ?? []).entries()) {
+      const target = annotation.ruleRef?.id;
+      if (target && !entries.has(target))
+        errors.push({ path: 'ledger.' + e.rule + '.annotations[' + index + '].ruleRef',
+          message: e.rule + ' 引用的 ' + target + ' 在本版規格對照中無可定位的條目' });
+    }
+  }
+  // Report legacy prose for human review only. It never supplies IDs or ownership.
+  for (const e of plan.ledger ?? []) {
+    for (const field of ['note', 'change'] as const) {
+      if (!/\bK\d+\b/.test(e[field] ?? '')) continue;
+      warnings.push({ path: 'ledger.' + e.rule + '.' + field, code: 'ledger-legacy-copy',
+        subject: e.rule + '.' + field, message: e.rule + ' 請核對本版文案並遷移到 annotations.copyIds · ' + e[field] });
+    }
+  }
   let questions = 0;
   for (const [id, e] of entries) {
     if (e.status === 'question') questions++;

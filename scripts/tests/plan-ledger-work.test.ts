@@ -3,8 +3,10 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { renderWorkMarkdown } from '../../skills/plan-change/scripts/plan-render.ts';
+import { checkLedger } from '../../skills/plan-change/scripts/plan-coverage.ts';
+import { uiCheck } from '../../skills/plan-change/scripts/plan-ui-check.ts';
 import type { Evidence, SpecRule } from '../../skills/plan-change/scripts/plan-schema.ts';
-import { renderPlan } from '../../skills/plan-change/scripts/plan.ts';
+import { checkPlanData, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
 import { poFixtureDir, poPlan } from './fixtures/po-plan.ts';
 
 const evidence: Evidence = {
@@ -105,7 +107,8 @@ function assertCard(card: string, plan: ReturnType<typeof poPlan>, originalsInCa
   assert.ok(card.includes('完整規則清單（5）'));
   if (originalsInCard) for (const text of originals) assert.ok(card.includes(text) && !visible.includes(text), text);
   assert.ok(visible.includes('#po-F1') && card.includes('#po-K1'), '連到此卡負責的流程與文案');
-  assert.ok(!visible.includes('#po-K1') && visible.includes('文案與翻譯（1 筆）'), '文案預設收合');
+  assert.ok(visible.includes('文案與翻譯（1 筆）'));
+  assert.equal(visible.includes('#po-K1'), !card.includes('work-card-v6'), 'HTML 預設收合，Markdown 直接顯示');
   assert.equal(card.includes(plan.po!.flows[0].failures[0].handling), card.includes('work-card-v6'), 'HTML 就地列出本卡流程，Markdown 保留來源入口');
   let depth = 0;
   for (const tag of card.matchAll(/<\/?details\b[^>]*>/g)) {
@@ -135,6 +138,104 @@ test('renderPlan publishes visible card responsibilities, changes, retained beha
   const second = htmlPage(html, 'T2');
   assert.match(firstView(second), /href="#T1"/);
   assert.ok(second.includes(originals[0]) && !second.includes(originals[1]));
+});
+
+test('structured copy uses one local record for both cards, including changed text and ordered lists', t => {
+  const { path, plan } = setup(t);
+  const source = plan.po!.copy[0];
+  Object.assign(source, { before: '重查', after: '再試一次', change: { web: 'change', app: 'change' } });
+  plan.works[1].resourceReview!.translations = ['K1'];
+  plan.ledger![0].annotations = [
+    { mark: 'done', text: '保留原位置。' },
+    { mark: 'suggest', text: '續載失敗時保留位置。', label: '顯示', when: '下一頁失敗時', copyIds: ['K1'] },
+    { mark: 'open', text: '重試次數待確認。' },
+  ];
+  const ids = ['K2', 'K3', 'K4', 'K5'];
+  for (const id of ids) plan.po!.copy.push({ ...source, id, name: '分類標題', after: '系列' + id.slice(1) });
+  plan.works[0].resourceReview!.translations = ['K1', ...ids];
+  plan.ledger![1].annotations = [{ mark: 'done', text: '依序顯示分類名稱。', label: '分類', copyIds: ids }];
+  writeFileSync(path, JSON.stringify(plan));
+  const render = () => {
+    const result = renderPlan(path, { compress: null });
+    assert.deepEqual(result.errors, []);
+    return result.files.map(file => readFileSync(file, 'utf8'));
+  };
+  const [md, html] = render();
+  assert.deepEqual(render(), [md, html]);
+  for (const doc of [md, html]) {
+    assert.equal(doc.split('id="po-K1"').length, 2);
+    for (const work of ['T1', 'T2']) {
+      const row = between(doc, 'id="work-' + work + '-K1"', '</tr>');
+      for (const part of ['>K1</a>', '下一頁失敗時', '改前', '重查', '改後', '再試一次', 'checkin.button'])
+        assert.ok(row.includes(part), part);
+    }
+    for (const part of ['已確認規則', '建議做法', '待確認', '續載失敗時保留位置。</div>\n<div class="annotation-copy">顯示「再試一次」', '>文案 K1</a>', '系列2', '系列5'])
+      assert.ok(doc.includes(part), part);
+  }
+  assert.match(html, /查看 4 筆分類文案/);
+  source.after = '這版不同';
+  assert.match(renderWorkMarkdown(plan, 'T2', {rules}), /顯示「這版不同」/);
+});
+
+test('rule references link only the named behavior and require a unique target in this batch', t => {
+  const { plan, path } = setup(t);
+  const ref = { id: rules[1].id, title: '續載失敗行為', suffix: '；高回報每欄為三款。' };
+  plan.ledger![0].annotations = [{ mark: 'done', text: '續載失敗行為同', ruleRef: ref }];
+  writeFileSync(path, JSON.stringify(plan));
+  const result = renderPlan(path, { compress: null });
+  assert.deepEqual(result.errors, []);
+  const [md, html] = result.files.map(file => readFileSync(file, 'utf8'));
+  for (const doc of [html, md]) assert.ok(doc.includes('〈S1-0002｜續載失敗行為〉</a>；高回報每欄為三款。'));
+  assert.ok(md.includes('plan.html#rule-S1-0002'));
+  const broken = html.replace('id="rule-S1-0002"', 'id="lost"');
+  assert.ok(uiCheck(broken).some(i => i.rule === 'rule-ref-target' && i.text.includes('S1-0001')));
+  ref.id = 'S1-9999';
+  assert.ok(checkPlanData(plan, dirname(path)).errors.some(i => i.message.includes('S1-0001 引用的 S1-9999')));
+  const external = { ...rules[1], id: ref.id, heading: '下一批' };
+  plan.coverage = { ...plan.coverage!, reviewHeadings: [{ doc: rules[0].doc, heading: rules[0].heading }] };
+  assert.ok(checkLedger(plan, [...rules, external]).errors.some(i => i.message.includes('S1-0001 引用的 S1-9999')));
+});
+
+test('reject invalid or unreviewed structured copy and report legacy notes without inferring links', t => {
+  const { path, plan } = setup(t);
+  const e = plan.ledger![0];
+  const check = () => checkPlanData(plan, dirname(path));
+  e.note = '提示沿用 K99。';
+  assert.ok(check().ok);
+  assert.ok(check().warnings.some(w => w.code === 'ledger-legacy-copy' && w.message.includes(e.note!)));
+  const md = renderWorkMarkdown(plan, 'T1', {rules});
+  assert.ok(md.includes(e.note) && !md.includes('#po-K99'));
+  for (const ids of [['K99'], ['K1','K1'], []]) {
+    e.annotations = [{ mark: 'suggest', text: '失敗時顯示', copyIds: ids }];
+    assert.ok(check().errors.some(i => i.path.includes('copyIds')));
+  }
+  e.annotations = [{ mark: 'suggest', text: '沿用 K1' }];
+  assert.ok(check().errors.some(i => i.path.endsWith('.text')));
+  e.annotations = [{ mark: 'suggest', text: '失敗時顯示', copyIds: ['K1'] }];
+  assert.ok(!check().ok, '第二張卡須在資源表引用同一筆');
+});
+
+test('unknown wording and an unknown port key are independent', t => {
+  const { plan, path } = setup(t);
+  const c = plan.po!.copy[0];
+  c.after = null;
+  plan.ledger![1].annotations = [{ mark: 'open', text: '按鈕顯示', copyIds: ['K1'] }];
+  const warnings = () => {
+    const result = checkPlanData(plan, dirname(path));
+    assert.deepEqual(result.errors, []);
+    return result.warnings.map(i => i.code);
+  };
+  assert.ok(warnings().includes('copy-text-pending'));
+  assert.ok(!warnings().includes('copy-key-pending'));
+  assert.match(renderWorkMarkdown(plan, 'T1', {rules}), /class="annotation-copy">〔文案待確認〕/);
+  c.after = '確定';
+  c.keyStatus = 'pending';
+  delete c.keys.app;
+  assert.ok(warnings().includes('copy-key-pending'));
+  assert.ok(!warnings().includes('copy-text-pending'));
+  const row = between(renderWorkMarkdown(plan, 'T1', {rules}), 'id="work-T1-K1"', '</tr>');
+  assert.ok(row.includes('確定') && row.includes('checkin.button'));
+  assert.equal(row.split('key 待確認').length, 2);
 });
 
 test('extracted Markdown has local rule anchors and precise links to shared specs in the named full plan', (t) => {

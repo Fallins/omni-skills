@@ -437,3 +437,23 @@ PO 工作卡須填 `resourceReview.translations`（文案 ID 陣列，包含跨�
 - 完整版：先用 `plan.ts image add` 登記用到的圖，再 `plan.ts validate <json>` 改到沒有 error，最後 `render <json> [--pdf]`。
 
 檢查結果分成 errors 與 warnings。errors 擋下產出：字數、代號、關聯、依據、路徑與圖片登記、涵蓋檢查、必要欄位。warnings 不擋產出（圖太寬、框線混用、疑似拆碎的清單、設計稿版本不一致或未知、同一張圖重複使用、圖片沒有壓縮），但要逐條評估，能改就改，刻意保留的在回報裡說明。腳本不判斷內容對錯，內容仍依本技能的規則查核。
+
+### 規則旁的說明與文案
+
+`ledger[].annotations` 是選填的陣列。每筆填 `mark` 和 `text`。有明確來源的規則用 `done`，實作偏好或取捨用 `suggest`，缺少依據用 `open`。需要人決定或影響交付時才另連 `question`。原始規格與結論狀態各自保留。
+
+```json
+{
+  "annotations": [
+    {"mark":"done","text":"接近尾端時續載，保留目前位置。"},
+    {"mark":"suggest","text":"下一頁載入失敗時，保留已載入內容。","label":"顯示","copyIds":["K3"],"when":"最新上架載入下一頁失敗時"},
+    {"mark":"done","text":"依類別代碼顯示對應名稱。","copyIds":["K4","K5","K6","K7"],"label":"分類"}
+  ]
+}
+```
+
+- `text` 寫完整的情境與動作。`copyIds` 依序引用同版 `po.copy`。一至三筆各自另起一行，以選填的 `label`（如「顯示」）引出文字，後接「文案 K3」明細連結。更多項目以 `label` 命名清單，HTML 在原處展開，Markdown 和列印直接列出。
+- 引用同版已核對條目時，在該則補充填 `ruleRef: {id, title, suffix?}`。`text` 寫引用前的說明，`title` 只寫要引用的行為。`suffix` 放在連結外，可交代仍屬本條的規則。引用限本批能唯一定位的條目。驗證失敗會列出來源和目標。原始規格的跨章來源與證據仍用 `references`。
+- 各使用卡都在 `resourceReview.translations` 列同一筆 ID。卡片時機預設採 `po.copy[].when`。若該規則的用途不同，填 `annotations[].when`，適用於該規則的工作卡及列出的文案。獨立頁列出各卡的使用時機。
+- `after` 填實際文字或模板。文案未知時明填 `null`。key 未知時省略對應端的鍵，填 `keyStatus: "pending"`。各自產生 `copy-text-pending`、`copy-key-pending` 提醒。已知改前文字放在 `before`。
+- 驗證會拒絕無效或重複 ID、遺漏的卡片引用和用編號代替行為的結構化說明。舊檔仍能輸出。`ledger-legacy-copy` 列出舊 `note`、`change` 中需人工核對的原句與位置。這些提醒不建立連結或改寫內容。

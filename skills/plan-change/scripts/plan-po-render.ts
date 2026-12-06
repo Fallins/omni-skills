@@ -1,4 +1,5 @@
-import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, helpButton, secondaryAction, workTable, copyReferenceTitle, foldGroup, tokenCss, link } from './plan-ui.ts';
+import { copyRows, workCopies } from './plan-copy-render.ts';
+import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, helpButton, secondaryAction, copyReferenceTitle, foldGroup, tokenCss, link } from './plan-ui.ts';
 /**
  * PO 篇幅的輸出：分頁 HTML 的「共用規格」分組、Markdown，以及 API 快照彈窗。
  * ER 圖與時序圖只畫在 HTML；Markdown 改用表格。同一份輸入永遠產出同樣的文字。
@@ -8,7 +9,7 @@ import { apiPath } from './plan-schema.ts';
 import type { ApiSnapshots, PoCopy, PoEntity, PoField, PoFlow, PoLogic, PoMark, PoPortNote, PoRule, PoSection, Port } from './plan-po.ts';
 import {
   ACTOR_LABEL, stageCoverage,
-  COPY_CHANGE_LABEL, partitionCopy,
+  partitionCopy,
   EVIDENCE_LABEL,
   FETCH_LABEL,
   FLOW_ACTORS,
@@ -227,26 +228,14 @@ function mdStages(plan: Plan): string[] {
 }
 
 function mdCopy(plan: Plan, work?: string, level = 3, resourceWarnings: PlanIssue[] = []): string[] {
-  const { po, screenName, refText } = lookup(plan);
-  const list = po.copy.filter((c) => work === undefined || c.work === work);
-  if (!list.length) return [];
-  const { main, reused } = partitionCopy(list, po.ports,
-    id => resourceWarnings.some(i => i.code === 'copy-owner-unverified' && i.subject?.endsWith(':' + id)));
-  const table = (items: PoCopy[]) => mdTable(
-      ['用途', items === reused ? '顯示文案' : '現況 → 調整後', '什麼時候用', ...po.ports.map((p) => PORT_LABEL[p])],
-      items.map((c) => [
-        `${c.name}<br>${screenName(c.screen)}`,
-        `${c.before === c.after ? '' : c.before !== undefined ? `~~${c.before}~~ → ` : '（新增）'}${c.after}`,
-        c.when ? refText(c.when) : '—',
-        ...po.ports.map((p) => `${COPY_CHANGE_LABEL[c.change[p]!] ?? '—'}<br>${c.keys[p] ? `\`${c.keys[p]}\`` : 'key 待交付'}`),
-      ]),
-    );
-  return [
-    '#'.repeat(level) + ' ' + R.workCopy, '',
-    ...(main.length ? table(main) : []),
-    ...(reused.length ? ['', '<details><summary>' + copyReferenceTitle(reused.length) + '</summary>', '',
-      ...table(reused), '', '</details>', ''] : []),
-  ];
+  const { po, refText } = lookup(plan);
+  const owner = plan.works.find(w => w.id === work);
+  const items = owner ? workCopies(plan, owner) : po.copy;
+  if (!items.length) return [];
+  const warning = (id: string) => resourceWarnings
+    .filter(i => i.code === 'copy-owner-unverified' && i.subject?.endsWith(':' + id))
+    .map(i => '<small>' + esc(i.message) + '</small>').join('');
+  return ['#'.repeat(level) + ' ' + R.workCopy, '', copyRows(plan, items, 'main', { work: owner, refText, warning }), ''];
 }
 
 function mdDemo(plan: Plan): string[] {
@@ -630,29 +619,12 @@ ${r.basis.length ? `<div class="field-basis"><span class="lbl">依據欄位</spa
 <div class="lbl">步驟</div><ol class="steps">${l.steps.map((x) => `<li>${p(x)}</li>`).join('')}</ol>
 ${l.examples.length ? `<table class="extable"><thead><tr><th>輸入情況</th><th>結果</th></tr></thead><tbody>${l.examples.map((x) => `<tr><td>${p(x.input)}</td><td>${p(x.output)}</td></tr>`).join('')}</tbody></table>` : ''}
 <div class="lbl">${R.pseudo}</div><pre>${anchor ? esc(l.code) : highlightPseudo(l.code)}</pre></article>`;
-  const copyTable = (items: PoCopy[], anchor = true, kind: 'main' | 'reuse' = 'main', warnings: PlanIssue[] = []) => {
-    const headers = ['用途', kind === 'reuse' ? '顯示文案' : '現況 → 調整後', '什麼時候用', ...po.ports.map(x => PORT_LABEL[x])];
-    const rows = items.map(c => {
-      const info = (text: string) => '<div class="sub">' + esc(text) + '</div>';
-      const notes = warnings.filter(i => i.subject?.endsWith(':' + c.id)).map(i => info(i.message)).join('');
-      const before = c.before === c.after ? '' : c.before === undefined ? info('（新增）')
-        : '<div class="old">' + esc(c.before) + '</div><div class="to">↓</div>';
-      return [
-        '<b>' + esc(c.name) + '</b><div>' + scList([c.screen]) + '</div>' +
-          (anchor ? ownerTag(c.work) : home(c.id, anchor)) + (c.note ? info(c.note) : '') + notes,
-        before + '<div class="new">' + esc(c.after) + '</div>',
-        c.when ? esc(refText(c.when)) : '—',
-        ...po.ports.map(x =>
-          '<span class="chg ' + esc(c.change[x] ?? '') + '">' + (COPY_CHANGE_LABEL[c.change[x]!] ?? '待確認') + '</span>' +
-          (c.keys[x] ? '<div><code>' + esc(c.keys[x]!) + '</code></div>' : '') +
-          (!c.keys[x] || c.keyStatus === 'pending' ? '<div class="pend">key 待交付</div>' : '')),
-      ];
+  const copyTable = (items: PoCopy[], work?: Work, kind: 'main' | 'reuse' = 'main', warnings: PlanIssue[] = []) =>
+    copyRows(plan, items, kind, {
+      work, refText,
+      warning: id => warnings.filter(i => i.subject?.endsWith(':' + id))
+        .map(i => '<small>' + esc(i.message) + '</small>').join(''),
     });
-    return workTable(R.workCopy, headers, rows, {
-      className: 'work-table copy',
-      rowAttrs: i => ({ ...(anchor ? { id: 'po-' + items[i].id } : {}), 'data-copy-kind': kind }),
-    });
-  };
   const note = (n: PoPortNote) => `<div class="note" data-kind="${n.kind}"><span class="tag ${n.kind}">${NOTE_KIND_LABEL[n.kind]}</span><div>${p(n.text)}</div></div>`;
   return { p, apiById, chip, scList, ownerTag, fieldRef, entRef, mark, open, rule, flow, logic, copyTable, note };
 }
@@ -769,13 +741,13 @@ ${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支�
   if (po.copy.length) {
     const warnings = (opts.resourceWarnings ?? []).filter(i => i.code === 'copy-owner-unverified');
     const { main, reused } = partitionCopy(po.copy, po.ports, id => warnings.some(i => i.subject?.endsWith(':' + id)));
-    const primary = main.length ? copyTable(main, true, 'main', warnings) : '';
-    const reference = reused.length ? foldGroup(copyReferenceTitle(reused.length), copyTable(reused, true, 'reuse'),
+    const primary = main.length ? copyTable(main, undefined, 'main', warnings) : '';
+    const reference = reused.length ? foldGroup(copyReferenceTitle(reused.length), copyTable(reused, undefined, 'reuse'),
       opts.print, { class: 'copy-reference' }) : '';
     pages.push({
       id: 'po-copy',
       nav: R.workCopy,
-      body: wrap(R.workCopy, primary + reference, `<p>新增、改文案與待確認的項目列在前面。文案與 key 都不變的項目收在「沿用原 key」。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>「key 待交付」要列成待確認問題，交付後補上。</p>`),
+      body: wrap(R.workCopy, primary + reference, `<p>新增、改文案與待確認的項目列在前面。文案與 key 都不變的項目收在「沿用原 key」。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>文案 ID 可用來對照規則和工作卡。文案或 key 待確認時，請分別追蹤。</p>`),
     });
   }
 
@@ -850,7 +822,7 @@ export function workPoScope(plan: Plan, w: Work) {
     rules: po.rules.filter((x) => x.work === w.id),
     flows,
     logic: po.logic.filter((x) => x.work === w.id),
-    copy: po.copy.filter((x) => x.work === w.id),
+    copy: workCopies(plan, w),
     data,
     apis,
     notes: po.portNotes.filter((n) => ports.has(n.port) && (!n.screens?.length || touches(n.screens))),
@@ -923,8 +895,8 @@ export function poWorkHtml(plan: Plan, w: Work, opts: { inline: Inline; print: b
 ${box('規則與負責端', x.rules.length, x.rules.map((r) => rule(r, false)).join(''))}
 ${box('關鍵流程', x.flows.length, x.flows.map((f) => flow(f, false, 'h4')).join(''))}
 ${box('邏輯', x.logic.length, x.logic.map((l) => logic(l, false, 'h4')).join(''))}
-${box(R.workCopy, copies.main.length, copyTable(copies.main, false))}
-${copies.reused.length ? foldGroup(copyReferenceTitle(copies.reused.length, !copies.main.length), copyTable(copies.reused, false, 'reuse'), opts.print, {class:'copy-reference'}) : ''}
+${box(R.workCopy, copies.main.length, copyTable(copies.main, w))}
+${copies.reused.length ? foldGroup(copyReferenceTitle(copies.reused.length, !copies.main.length), copyTable(copies.reused, w, 'reuse'), opts.print, {class:'copy-reference'}) : ''}
 ${box('資料與 API', x.data.length + x.apis.length, `${x.apis.length ? `<p><b>會用到的 API：</b>${x.apis.map((id) => chip(id)).join('')}</p>` : ''}${dataRows ? `<table><thead><tr><th>資料</th><th>更新與失效</th><th>取不到時</th></tr></thead><tbody>${dataRows}</tbody></table>` : ''}`)}
 ${box('各端注意事項', x.notes.length, noteBlock)}
 ${box('測試情境', x.scenarios.length, `<table class="cases"><thead><tr><th>情境</th><th>準備的資料</th><th>預期看到</th></tr></thead><tbody>${scenarioRows}</tbody></table>`)}</div>`;
@@ -1240,7 +1212,13 @@ export const PO_CSS = `
 .po pre{background:var(--ink);color:var(--soft);border-radius:8px;padding:var(--s3) var(--s4);font-size:var(--small);line-height:1.6;overflow:auto}
 .po .filter{margin:var(--s1) 0 var(--s2)}.po .filter button{font:inherit;font-size:var(--small);border:1px solid var(--line);background:var(--paper);border-radius:999px;padding:var(--s1) var(--s3);margin-right:var(--s1);cursor:pointer}.po .filter button.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
 .po table.notes td{width:45%}.po table.notes td:first-child{width:10%;white-space:nowrap}.po .note{display:flex;align-items:flex-start;gap:var(--s1);margin:0 0 var(--s2)}.po .note .tag{margin-top:var(--s1);flex:none;line-height:20px}.po .note[hidden]{display:none}
-@media(min-width:801px){.po table.copy th:first-child{width:32%}}
+@media(min-width:801px){
+  .po table.copy th:first-child{width:20%}
+  .po table.copy th:nth-child(2){width:22%}
+  .po table.copy th:nth-child(3){width:26%}
+  .po table.copy th:first-child:nth-last-child(5){width:16%}
+  .po table.copy th:nth-child(3):nth-last-child(3){width:22%}
+}
 .po table.copy .old{color:var(--muted);text-decoration:line-through}.po table.copy .to{color:var(--muted);font-size:var(--small)}.po table.copy .new{font-weight:var(--medium)}.po .chg{font-size:var(--small);border-radius:4px;padding:var(--s1) var(--s1);background:var(--soft)}.po .chg.change{background:var(--soft);color:var(--act)}.po .chg.new{background:var(--soft);color:var(--ok)}.po .pend{color:var(--err);font-size:var(--small)}
 .po table.cases .no{width:28px;color:var(--muted);text-align:center}.po table.cases .ev{display:inline-block;margin:0 var(--s1) var(--s1) 0}
 .po .gapline{font-size:var(--small)}

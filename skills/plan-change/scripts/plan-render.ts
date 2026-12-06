@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import {workResourceTables,workTableCss} from './plan-work-tables.ts';
+import { ruleAnnotations } from './plan-copy-render.ts';
 import {developmentHtml,developmentMarkdown,DEVELOPMENT_CSS} from './plan-development-render.ts';
 import {bindBriefFlow} from './plan-development-flow.ts';
 import type {PlanIssue, RuleUpdate, ReviewSnapshot} from './plan-schema.ts';
@@ -252,7 +253,7 @@ function renderPlanMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; 
       } else if (rows) push(...mdLedgerWork(plan, w, rows, false, poMode === 'all', sharedPlanHref(opts.planHref),opts.resourceWarnings));
       else push(...mdWork(plan, w), ...(poMode==='all'?[workResourceTables(plan,w,true,sharedPlanHref(opts.planHref),false,opts.resourceWarnings)]:[]));
     }
-    if (rows && !opts.lint) push('## 規格對照', '', fullRuleList(plan, rows, true, true), removedList(plan, (plan.ruleUpdates?.changes ?? []).filter(c => c.kind === 'removed')), '');
+    if (rows && !opts.lint) push('## 規格對照', '', fullRuleList(plan, rows, true, true, false, sharedPlanHref(opts.planHref)), removedList(plan, (plan.ruleUpdates?.changes ?? []).filter(c => c.kind === 'removed')), '');
   }
 
   if (plan.shared.length) {
@@ -560,7 +561,7 @@ function fullRuleSections(rows: CardRule[]) {
   });
 }
 
-function fullRuleList(plan: Plan, rows: CardRule[], anchors: boolean, includeEvidence = false, print = false): string {
+function fullRuleList(plan: Plan, rows: CardRule[], anchors: boolean, includeEvidence = false, print = false, href = ''): string {
   function renderRule({ rule, entry }: CardRule): string {
     const fields = [
       entry.status === 'remove' ? changeText(entry) : entry.change,
@@ -575,13 +576,14 @@ function fullRuleList(plan: Plan, rows: CardRule[], anchors: boolean, includeEvi
     const anchor = anchors ? ' id="rule-' + esc(rule.id) + '"' : '';
     const evidence = includeEvidence && entry.now?.evidence.length ? evidenceList(entry.now.evidence) : '';
     return '<li data-rule-status="' + esc(entry.status) + '"' + anchor + '>' + statusMark(entry.status) + (update ? updateMark(changeKind(update)) : '') + ' <span class="code-ref">' + esc(rule.id) + '</span> ' + ruleTextHtml(rule) +
-      '<br>' + fields.join(' · ') + evidence + compare + '</li>';
+      '<br>' + fields.join(' · ') + ruleAnnotations(plan, entry, href) + evidence + compare + '</li>';
   }
   const label = (group: RuleGroupNode<CardRule>) => group.group.title + '（' + ruleGroupStats(group.rows) + '）';
   const list = (items: (CardRule | RuleGroupNode<CardRule>)[]): string => '<ul>' + items.map((item) =>
     'group' in item ? '<li><h5>' + literal(label(item)) + '</h5>' + list(item.items) + '</li>' : renderRule(item),
   ).join('') + '</ul>';
-  return fullRuleSections(rows).map((s) => cardDetails(label(s), list(s.items), print)).join('\n');
+  return fullRuleSections(rows).map(s => cardDetails(label(s), list(s.items),
+    print || (anchors && s.rows.some(row => row.entry.annotations?.length)))).join('\n');
 }
 
 function evidenceList(evidence: Evidence[]): string {
@@ -770,7 +772,7 @@ function mdLedgerWork(plan: Plan, w: Work, rows: CardRule[], standalone: boolean
     const index = fullRuleSections(card.rows).map((group) => '<li><a href="#rule-' + esc(group.rows[0].rule.id) + '">' +
       literal(group.group.title) + '</a>（' + ruleGroupStats(group.rows) + '）</li>').join('');
     lines.push(cardDetails('完整規則清單（' + card.rows.length + '）', '<ul>' + index + '</ul>'));
-    if (standalone) lines.push('#### 規則原文', '', fullRuleList(plan, card.rows, true, true));
+    if (standalone) lines.push('#### 規則原文', '', fullRuleList(plan, card.rows, true, true, false, planHref));
   }
   return [...lines, ''];
 }
@@ -1385,6 +1387,8 @@ function planPager(): void {
     const target = id ? document.getElementById(id) : null;
     const page = target?.closest<HTMLElement>('.page') ?? (id ? null : pages[0]);
     if (!page) return false;
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))
+      if (!target || !dialog.contains(target)) dialog.close();
     for (const p of pages) p.classList.toggle('active', p === page);
     for (const a of links) a.classList.toggle('current', a.getAttribute('href') === `#${page.id}`);
     if (target && target !== page) {
@@ -1923,7 +1927,9 @@ function ledgerSpecPage(plan: Plan, all: SpecRule[], coverage: CoverageInput | u
       '<div class="rule-note">' + source + (entry?.now?.text ? ' · ' + literal(entry.now.text) : '') + (chips ? ' ' + chips : '') + tools + '</div>';
     return '<article class="rule-row" data-ui-row id="rule-' + esc(rule.id) + '" data-rule-id="' + esc(rule.id) + '" data-rule-depth="' +
       nodeDepth(rule, byId) + '" data-group-path="' + [...group.parents, group.id].join(' ') + '" data-rule-filters="' + filters.join(' ') +
-      '">' + body + (notes.length ? '<p class="row-notes">' + notes.join(' · ') + '</p>' : '') + asides.map(a=>a.panel).join('')+'</article>';
+      '">' + body + (notes.length ? '<p class="row-notes">' + notes.join(' · ') + '</p>' : '') +
+      (entry ? ruleAnnotations(plan, entry, '', print ? undefined : rule.id) : '') +
+      asides.map(a=>a.panel).join('')+'</article>';
   }
   function renderGroup(group: ReviewGroup, original = ''): string {
     const { id, title, rows } = group;

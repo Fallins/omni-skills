@@ -1,5 +1,6 @@
 import type { Plan, Work, PlanIssue, ResourceAbsence } from './plan-schema.ts';
-import { COPY_CHANGE_LABEL, PORT_LABEL, partitionCopy, type PoCopy } from './plan-po.ts';
+import { partitionCopy, type PoCopy } from './plan-po.ts';
+import { copyRows, workCopies } from './plan-copy-render.ts';
 import { apiChip } from './plan-po-render.ts';
 import { escapeUi as esc, workTable, copyReferenceTitle, foldGroup, link, READER_LABELS as R } from './plan-ui.ts';
 
@@ -23,21 +24,10 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
   const copies = review.translations,
     apis = review.apis;
   const ports = work.ports ?? [];
-  const items = Array.isArray(copies) ? copies.flatMap(id => plan.po!.copy.find(c => c.id === id) ?? []) : [];
+  const items = workCopies(plan, work);
   const { main, reused } = partitionCopy(items, ports, id => !!verification('copy-owner-unverified', id));
-  const copyTable = (list: PoCopy[], kind: 'main' | 'reuse') => workTable(
-    R.workCopy, ['用途與時機', '顯示文案', ...ports.map(p => PORT_LABEL[p] + ' 翻譯 key')],
-    list.map(item => [
-      link(href + '#po-' + item.id, esc(item.name)) +
-        small(esc(item.when ?? '')) + verification('copy-owner-unverified', item.id),
-      (item.before !== undefined && item.before !== item.after ? small('原文　' + esc(item.before)) : '') + esc(item.after),
-      ...ports.map(port =>
-        esc(COPY_CHANGE_LABEL[item.change[port]!] ?? '待確認') +
-        (item.keys[port] ? small(code(item.keys[port]!)) : '') +
-        (item.keyStatus === 'pending' || !item.keys[port] ? small('key 待交付') : '')),
-    ]),
-    { rowAttrs: () => ({'data-copy-kind':kind}) },
-  );
+  const copyTable = (list: PoCopy[], kind: 'main' | 'reuse') =>
+    copyRows(plan, list, kind, { work, href, warning: id => verification('copy-owner-unverified', id) });
   const apiRows = Array.isArray(apis)
     ? apis.flatMap((ref) => {
         const a = plan.apis.find((a) => a.id === ref.id);
@@ -54,11 +44,11 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
   const primary = !main.length && reused.length ? '' : foldGroup(
     R.workCopy + '（' + main.length + ' 筆）',
     Array.isArray(copies) ? copyTable(main, 'main') : empty(copies),
-    print, { class: 'work-resource work-copy-fold' },
+    print || md, { class: 'work-resource work-copy-fold' },
   );
   const reference = reused.length ? foldGroup(
     copyReferenceTitle(reused.length, !main.length), copyTable(reused, 'reuse'),
-    print, { class: 'work-resource work-copy-fold copy-reference' },
+    print || md, { class: 'work-resource work-copy-fold copy-reference' },
   ) : '';
   const apiTitle = R.workApi + '（' + apiRows.length + ' 筆）';
   const apiBody = Array.isArray(apis)
@@ -73,6 +63,17 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
 }
 
 export const workTableCss = `
+.copy-id{font-size:var(--small);font-weight:var(--normal);white-space:nowrap}
+.rule-annotation{display:grid;grid-template-columns:6em minmax(0,1fr);align-items:baseline;
+  column-gap:var(--s2);margin:var(--s3) 0;overflow-wrap:anywhere}
+.rule-annotation>b{font-size:var(--small);color:var(--muted)}
+.annotation-body{min-width:0}
+.annotation-copy,.annotation-body>button{margin-top:var(--s1)}
+.annotation-link{white-space:nowrap;font-size:var(--small);color:var(--muted)}
+@media(max-width:480px){
+  .rule-annotation{grid-template-columns:minmax(0,1fr);row-gap:var(--s1)}
+}
+tr[data-copy-kind]:target{outline:2px solid var(--act);outline-offset:-2px}
 .work-resource,.work-changes-table{margin-block:var(--s4)}
 :is(.work-copy-fold,.work-api-fold){padding:0 var(--s4);background:var(--paper)}
 :is(.work-copy-fold,.work-api-fold)>summary{padding:var(--s3) 0;color:var(--ink)}
