@@ -288,6 +288,8 @@ export interface Plan {
   updateSummary?: import('./plan-update-summary.ts').UpdateSummary;
   schemaVersion: 1;
   imageManifest?: string;
+  /** Local version packages may reference their archived raster files. Default is embedded. */
+  imageMode?: 'local';
   apiSnapshots?: string;
   ticket: string;
   title: string;

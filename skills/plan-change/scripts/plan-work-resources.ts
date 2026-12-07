@@ -125,7 +125,7 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
       work.acceptance,
       work.keyPoints.map((x) => x.text),
       work.details?.blocks,
-      ownRules.map((r) => r.text),
+      ownRules.map((r) => r.text.replace(/((?:遮罩|色碼|顏色|背景色)\s*[：:]\s*)#[0-9]{6}(?![\w])/gu, '$1')),
       ownEntries.map((r) => [r.change, r.pseudo, r.note, r.now?.text]),
       scope.flows.map((f) => f.steps),
       scope.logic.map((l) => [l.steps, l.code]),

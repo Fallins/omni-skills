@@ -179,6 +179,16 @@ function readReviewImage(dir: string, src: string): {path: string; bytes: Buffer
   }
 }
 
+// Retain the same path, extension, signature and containment checks as embedded rasters.
+export function localReviewImages(dir: string, fallback: ReturnType<typeof embedImage>) {
+  const files = new Map<string, string>();
+  return (src: string, rasterOnly = false): string => {
+    if (!isRuleImage(src)) return rasterOnly ? '' : fallback(src, false);
+    if (!files.has(src)) files.set(src, readReviewImage(dir, src) ? src.split('/').map(encodeURIComponent).join('/') : '');
+    return files.get(src)!;
+  };
+}
+
 /**
  * 把計畫旁的圖片換成 data URI，HTML 單檔就看得到圖（預覽器常用 srcdoc 載入，相對路徑會失效）。
  * 有 compress 時，PNG／JPEG 先壓縮再內嵌，轉完比較大就用原檔。
@@ -256,8 +266,9 @@ export function renderPlan(
   };
   // null 表示刻意不壓縮（測試用）；沒指定就找 ImageMagick
   const compress = plan.updateSummary || opts.compress === null ? undefined : (opts.compress ?? findCompressor());
-  const image = embedImage(dir, compress);
-  const notes = opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
+  const embedded = embedImage(dir, compress);
+  const image = plan.imageMode === 'local' ? localReviewImages(dir, embedded) : embedded;
+  const notes = !plan.imageMode && opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
   const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
   const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, resourceWarnings:check.warnings });
   const printCompress = opts.pdf && opts.printCompress !== null ? (opts.printCompress ?? (compress ? findCompressor('print') : undefined)) : undefined;

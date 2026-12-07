@@ -325,7 +325,34 @@ const tidy = (lines: string[]) => `${lines.join('\n').replace(/\n{3,}/g, '\n\n')
  * includePo：false 時不含 PO 篇幅。
  * forLint：給排版檢查用，不含 PO 篇幅（PO 欄位由 plan-po.ts 檢查），代號對照也不放 API 路徑。
  */
+/** Presentation only. Keep the literal text, hashes, source identities and links. */
+function readableSources(sources: SpecRule[]): SpecRule[] {
+  const named = new Map<string,string>();
+  const idPattern = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+  for (const r of sources) {
+    const id = r.text.split('**')[0];
+    const group = r.groups?.find(g=>g.key===r.id);
+    if (group && idPattern.exec(id)?.[0]===id) named.set(r.doc + '/' + id, group.title);
+  }
+  const removeStrong = (s:string) => s.replace(/(\*{2,4})([^*]+?)\1/gu,'$2');
+  return sources.map(r=>{
+    const shown = r.display?.map(x=>'text' in x ? x.text : 'LINK').join('') ?? '';
+    const wrapped = shown.startsWith('**') && shown.endsWith('**') && shown.split('**').length===3;
+    return {...r,
+      groups:r.groups?.map(g=>({...g,title:removeStrong(g.title)})),
+      display:r.display?.map(part=>{
+        if ('text' in part) return wrapped ? {...part,text:part.text.replace(/^\*\*|\*\*$/gu,'')} : part;
+        const l=part.link;
+        const label=l.label.replace(idPattern,id=>named.get((l.doc ?? r.doc) + '/' + id) || '原文段落');
+        return {...part,link:{...l,label}};
+      })
+    };
+  });
+}
+
+
 export function renderMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; manifest?: ImageEntry[]; rules?: SpecRule[]; planHref?: string; includePo?: boolean; forLint?: boolean; diagrams?: DiagramSrc } = {}): string {
+  if (opts.rules) opts={...opts,rules:readableSources(opts.rules)};
   const po = opts.includePo === false || opts.forLint ? 'none' : 'all';
   return renderPlanMarkdown(plan, { manifest: opts.manifest, rules: opts.rules, includeWorks: true, po, lint: opts.forLint, diagrams: opts.diagrams, planHref: opts.planHref, resourceWarnings: opts.resourceWarnings });
 }
@@ -674,7 +701,7 @@ function workDesigns(plan: Plan, work: Work, view: ReturnType<typeof cardProject
       if (!src) continue;
       seen.add(image.file);
       available = true;
-      shots.push(thumbnail(shots.length,'<img src="'+esc(src)+'" alt="'+esc(image.screen)+'">',
+      shots.push(thumbnail(shots.length,'<img src="'+esc(src)+'" alt="'+esc(image.screen)+'"'+(plan.imageMode==='local' && !print ? ' loading="lazy"' : '')+'>',
         DEVICE_LABEL[image.device]+' · '+image.screen+' · '+image.version));
     }
     if (!available) unavailable.add(ref);
@@ -1560,6 +1587,7 @@ export function renderHtml(
     rules?: SpecRule[];
   } = {},
 ): string {
+  if (opts.rules) opts={...opts,rules:readableSources(opts.rules)};
   const print = Boolean(opts.print);
   manifest = opts.manifest ?? [];
   resolveImage = opts.image ?? ((src) => src);
