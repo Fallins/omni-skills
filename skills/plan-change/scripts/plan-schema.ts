@@ -481,6 +481,9 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
       }
     }
     if ((edit && !entry.decision) || entry.change !== undefined) requiredText(at + '.change', entry.change);
+    if (plan.po && edit && typeof entry.change === 'string' &&
+        /^依(?:下列|下述|以下)情境(?:呈現|顯示)(?:畫面)?文案[。.!！]*$/.test(entry.change.trim()))
+      fail(at + '.change', entry.rule + ' 的「改成」須寫明觸發條件與具體結果，文案引用填入 annotations.copyIds');
     if ((edit && !entry.decision && entry.kind !== 'content') || entry.pseudo !== undefined) requiredText(at + '.pseudo', entry.pseudo);
     if (entry.pseudo !== undefined && !edit) fail(at + '.pseudo', '只有調整與新增的規則可以列虛擬碼');
     if (hasText(entry.pseudo) && /^L\d+$/.test(entry.pseudo) && !logicIds.has(entry.pseudo)) fail(at + '.pseudo', '找不到對應的邏輯 ' + entry.pseudo);

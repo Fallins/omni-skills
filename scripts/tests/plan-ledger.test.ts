@@ -53,6 +53,25 @@ test('all eight status contracts pass validate and render, including removal wit
   assert.equal(renderPlan(path, { compress: null }).files.length, 2);
 });
 
+test('PO rule changes must state their outcome even when a copy annotation supplies the details', (t) => {
+  const { p, dir } = setup(t);
+  const entry = p.ledger![0];
+  entry.change = '依下列情境呈現畫面文案。';
+  entry.annotations = [{ mark: 'done', text: '載入失敗時保留已載入的項目，並顯示重試提示。', copyIds: [p.po!.copy[0].id] }];
+  const result = checkPlanData(p, dir);
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0].path, 'ledger[0].change');
+  assert.ok(result.errors[0].message.includes(entry.rule));
+  const path = join(dir, 'plan.json');
+  writeFileSync(path, JSON.stringify(p));
+  assert.deepEqual(renderPlan(path).files, []);
+
+  entry.change = '載入失敗時保留已載入的項目，並顯示重試提示。';
+  assert.deepEqual(checkPlanData(p, dir).errors, []);
+  writeFileSync(path, JSON.stringify(p));
+  assert.equal(renderPlan(path, { compress: null }).files.length, 2);
+});
+
 test('long blocking lists retain each question in both the authored Markdown and its lint view', t => {
   const {p, dir, rules} = setup(t);
   const base = p.questions[0];

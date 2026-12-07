@@ -213,6 +213,8 @@ BUG 卡的「現象」寫可重現的步驟與實際結果；驗收第一條是�
 
 `add` 與 `change` 預設 `kind: "logic"`，`pseudo` 填中立虛擬碼或已有的 `po.logic[].id`。純文案可改填 `kind: "content"` 並省略虛擬碼。規格寫「沿用線上」時也要查程式，才能判成 `same`。
 
+「改成」應直接說明何時發生什麼事。純文案也應寫明顯示的位置或時機及提示用途，實際文字由 `annotations[].copyIds` 查同版 `po.copy`。PO 規則的 `change` 若只有「依下列情境呈現畫面文案」這類占位句，驗證會回報該規則 ID。已有共用邏輯 `decision` 的規則沿用其結論。
+
 <details>
 <summary>來源檔、固定規則編號與跨文件引用</summary>
 
