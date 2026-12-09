@@ -20,7 +20,8 @@ import { addImage, checkImages, loadManifest } from '../../skills/plan-change/sc
 import { checkCoverage, checkQuotes, extractAtoms } from '../../skills/plan-change/scripts/plan-coverage.ts';
 import { computeFinishStages } from '../../skills/plan-change/scripts/plan-graph.ts';
 import { embedImage, parseFlags } from '../../skills/plan-change/scripts/plan.ts';
-import { computeStages, drawnHardEdges, findCycles, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { computeStages, findCycles } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { renderBatchFlow } from '../../skills/plan-change/scripts/plan-batch-flow.ts';
 
 function fixtureDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'plan-render-'));
@@ -272,24 +273,22 @@ test('batches come from start-blocking dependencies only', () => {
   assert.deepEqual(findCycles(nodes.slice(0, 3).map((n) => ({ ...n, dependsOn: n.dependsOn.filter((d) => d.id !== 'T4') }))), []);
 });
 
-test('the batch graph is drawn by the script with links, solid and dashed edges', () => {
-  const svg = renderGraphSvg([
-    { id: 'T1', name: '資料接入', stars: 5, dependsOn: [] },
-    { id: 'T2', name: '路由', stars: 4, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
-    { id: 'T3', name: '首頁', stars: 4, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '入口', later: true }] },
-  ]);
-  assert.equal(svg, renderGraphSvg([
-    { id: 'T1', name: '資料接入', stars: 5, dependsOn: [] },
-    { id: 'T2', name: '路由', stars: 4, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
-    { id: 'T3', name: '首頁', stars: 4, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '入口', later: true }] },
-  ]));
-  assert.match(svg, /<a href="#T2" class="n n-T2 s2" aria-label="T2 路由"/);
-  assert.equal((svg.match(/class="eg from-T1 to-T[23] k-T1-T[23]"/g) ?? []).length, 2);
-  assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 later"/);
-  assert.match(svg, /第 1 批：不用等其他工作/);
-  assert.match(svg, /<title>首頁 要等 路由：入口（串接時才要）<\/title>/);
+test('the batch flow is drawn by the script with one row per batch and dependency tags on cards', () => {
+  const nodes = () => [
+    { id: 'T1', name: '資料接入', stars: 5 as const, dependsOn: [] },
+    { id: 'T2', name: '路由', stars: 4 as const, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
+    { id: 'T3', name: '首頁', stars: 4 as const, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '入口', later: true }] },
+  ];
+  const html = renderBatchFlow(nodes(), { id: 'f', stars: true });
+  assert.equal(html, renderBatchFlow(nodes(), { id: 'f', stars: true }));
+  assert.match(html, /<a class="bf-card s2" href="#T2" data-id="T2"/);
+  assert.match(html, /<span class="bf-chip hard" title="資料接入：導覽資料">等 T1<\/span>/);
+  assert.match(html, /<span class="bf-chip later" title="路由：入口">串接 T2<\/span>/);
+  assert.match(html, /<b>第 1 批<\/b><span>1 張<\/span><span>不用等其他工作，可以馬上開工<\/span>/);
+  assert.match(html, /<b>第 2 批<\/b><span>2 張<\/span><span>要等前面交付：<code>T1<\/code>/);
+  assert.match(html, /<aside class="bf-panel idle"/);
+  assert.doesNotMatch(html, /<svg/);
 });
-
 test('the question appendix and bookmark remain available when every question is resolved', () => {
   const input = plan();
   input.questions = [];
@@ -329,7 +328,7 @@ test('codes are shown in tables and headings by the script', () => {
   assert.match(html, /首頁 <a href="#T2" class="ref">\(T2\)<\/a>/);
   assert.match(html, /<h2 data-block="name"><span class="code">T1<\/span>路由/);
   assert.match(html, /<h3><span class="code">Q1<\/span>側欄去向/);
-  assert.match(html, /<svg class="dag"/);
+  assert.match(html, /<div class="bf" id="overview-flow" data-bf>[\s\S]*?<span class="bf-stars" aria-label="4 星">★★★★<\/span>/);
 });
 
 test('long dependency lists collapse into code ranges', () => {
@@ -338,21 +337,21 @@ test('long dependency lists collapse into code ranges', () => {
   assert.deepEqual(compressCodes(['T1', 'T2']), ['T1、T2']);
 });
 
-test('the graph skips implied edges and does not fan in to nodes that wait for many', () => {
+test('cards list every dependency and batch headings name what earlier batches deliver', () => {
   const nodes = [
-    { id: 'T1', name: '資料', stars: 3, dependsOn: [] },
-    { id: 'T2', name: '外框', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }] },
-    { id: 'T3', name: '推荐', stars: 3, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '參數' }] },
-    { id: 'T4', name: 'A', stars: 1, dependsOn: [] },
-    { id: 'T5', name: 'B', stars: 1, dependsOn: [] },
-    { id: 'T6', name: '整合', stars: 5, dependsOn: ['T1', 'T2', 'T3', 'T4', 'T5'].map((id) => ({ id, note: '完成' })) },
+    { id: 'T1', name: '資料', stars: 3 as const, dependsOn: [] },
+    { id: 'T2', name: '外框', stars: 3 as const, dependsOn: [{ id: 'T1', note: '清單' }] },
+    { id: 'T3', name: '推荐', stars: 3 as const, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '參數' }] },
+    { id: 'T4', name: 'A', stars: 1 as const, dependsOn: [] },
+    { id: 'T5', name: 'B', stars: 1 as const, dependsOn: [] },
+    { id: 'T6', name: '整合', stars: 5 as const, dependsOn: ['T1', 'T2', 'T3', 'T4', 'T5'].map((id) => ({ id, note: '完成' })) },
   ];
-  assert.deepEqual(drawnHardEdges(nodes), [{ from: 'T1', to: 'T2' }, { from: 'T2', to: 'T3' }]);
-  const svg = renderGraphSvg(nodes);
-  assert.doesNotMatch(svg, /class="eg [^"]*to-T6/);
-  assert.match(svg, /T6 · ★★★★★ · 要等 T1–T5/);
+  const html = renderBatchFlow(nodes, { id: 'f', stars: false });
+  const t6 = html.slice(html.indexOf('data-id="T6"'), html.indexOf('</a>', html.indexOf('data-id="T6"')));
+  assert.deepEqual([...t6.matchAll(/>等 (T\d)</g)].map((m) => m[1]), ['T1', 'T2', 'T3', 'T4', 'T5']);
+  assert.match(html, /<b>第 4 批<\/b><span>1 張<\/span><span>要等前面交付：<code>T1、T2、T3、T4、T5<\/code>/);
+  assert.doesNotMatch(html, /bf-stars/);
 });
-
 test('figures on work cards must cover mobile and pc, by an image or a stated reason', () => {
   assert.ok(issuesOf((p) => (p.works[0].figure!.missing = [])).some((i) => i.message.includes('缺少 pc')));
   assert.ok(issuesOf((p) => ((p.works[0].figure!.images[0] as { device: string }).device = 'watch')).some((i) => i.path.endsWith('.device')));
@@ -379,28 +378,30 @@ test('tooltips, the collapsed star table and the gallery are rendered', () => {
   assert.doesNotMatch(html, /要拍板的事/);
 });
 
-test('the shared graph exposes dependency notes by edge, node and detail panel', () => {
-  const svg = renderGraphSvg([
-    { id: 'T1', name: '資料接入', stars: 5, dependsOn: [] },
-    { id: 'T2', name: '路由', stars: 4, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
-  ]);
-  assert.match(svg, /<path class="hit" d="[^"]+"><title>路由 要等 資料接入：導覽資料<\/title><\/path>/);
-  assert.match(svg, /aria-description="T1 → T2 · 等完整交付：導覽資料"/);
-  assert.match(svg, /工作相依明細/);
-  assert.match(svg, /<li>T1 → T2 · 等完整交付：導覽資料<\/li>/);
+test('dependency notes go to the side panel data, and printing leaves out the panel', () => {
+  const nodes = [
+    { id: 'T1', name: '資料接入', stars: 5 as const, dependsOn: [] },
+    { id: 'T2', name: '路由', stars: 4 as const, dependsOn: [{ id: 'T1', note: '導覽資料', part: true }] },
+  ];
+  const html = renderBatchFlow(nodes, { id: 'f', stars: true });
+  const data = JSON.parse(html.match(/<script type="application\/json" class="bf-data">([\s\S]*?)<\/script>/)![1]);
+  assert.deepEqual(data.works[1].deps, [{ id: 'T1', kind: 'part', note: '導覽資料' }]);
+  assert.match(html, /<span class="bf-chip part" title="資料接入：導覽資料">等 T1 部分<\/span>/);
+  const printed = renderBatchFlow(nodes, { id: 'f', stars: true, print: true });
+  assert.doesNotMatch(printed, /bf-panel|bf-data|data-bf/);
+  assert.match(printed, /等 T1 部分/);
 });
-
 test('batch numbers remain identifiable with the shared text color', () => {
-  const chain = Array.from({ length: 7 }, (_, i) => ({ id: `T${i + 1}`, name: `工作${i + 1}`, stars: 1, dependsOn: i ? [{ id: `T${i}`, note: '前一項' }] : [] }));
-  const svg = renderGraphSvg(chain);
-  for (let i = 1; i <= 5; i += 1) assert.match(svg, new RegExp(`class="n n-T${i} s${i}"`));
-  assert.match(svg, /class="n n-T6 "/);
-  assert.match(svg, /class="stage s1"/);
-  const html = renderHtml(plan());
-  assert.match(html, /--sc:var\(--muted\)/);
-  assert.match(html, /<td[^>]*class="batch s1">①<\/td>/);
+  const chain = Array.from({ length: 7 }, (_, i) => ({ id: `T${i + 1}`, name: `工作${i + 1}`, stars: 1 as const, dependsOn: i ? [{ id: `T${i}`, note: '前一項' }] : [] }));
+  const html = renderBatchFlow(chain, { id: 'f', stars: true });
+  for (let i = 1; i <= 5; i += 1) assert.match(html, new RegExp(`<a class="bf-card s${i}" href="#T${i}"`));
+  assert.match(html, /<a class="bf-card " href="#T6"/);
+  assert.match(html, /<section class="bf-batch s1" data-stage="1">/);
+  const page = renderHtml(plan());
+  assert.match(page, /--sc:var\(--muted\)/);
+  assert.match(page, /\.bf \.s1\{--c:var\(--stage-1\)\}/);
+  assert.match(page, /<td[^>]*class="batch s1">①<\/td>/);
 });
-
 test('questions use four impact levels, shown as tags and counted in the intro', () => {
   assert.ok(issuesOf((p) => ((p.questions[0] as { impact: string }).impact = 'maybe')).some((i) => i.path === 'questions[0].impact'));
   const md = renderMarkdown(plan());
@@ -445,7 +446,7 @@ test('the earliest finishing batch counts dependencies needed only for wiring', 
     { id: 'T4', name: '整合', stars: 5, dependsOn: [{ id: 'T3', note: '完成', later: true }] },
   ];
   assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 3, T4: 4 });
-  assert.match(renderGraphSvg(nodes), /T4 · ★★★★★ · 完成④/);
+  assert.match(renderBatchFlow(nodes, { id: 'f', stars: true }), /data-id="T4"[^>]*>[\s\S]*?<span class="bf-stars" aria-label="5 星">★★★★★<\/span><span class="bf-done">完成④<\/span>/);
 });
 
 test('coverage: every checkable fragment of the source is in the plan or explained', () => {
@@ -524,9 +525,8 @@ test('waiting for part of another work starts in the next batch but does not del
   ];
   assert.deepEqual(Object.fromEntries(computeStages(nodes)), { T1: 1, T2: 2, T3: 3 });
   assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 3 });
-  const svg = renderGraphSvg(nodes);
-  assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 part"/);
-  assert.match(svg, /等部分交付：外框參數/);
+  const flow = renderBatchFlow(nodes, { id: 'f', stars: true });
+  assert.match(flow, /<span class="bf-chip part" title="外框：外框參數">等 T2 部分<\/span>/);
 
   const p = plan();
   p.works[1].dependsOn[0].part = true;

@@ -625,23 +625,27 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
     if(content && !content.querySelector('tbody tr,.pcard,.rule,.logic,.stage-card,.scroll svg,.flow,ol li,.gaps li,[id^="po-"]'))
       fail('empty-page','#'+p.id,'共用規格頁缺少資料',p.id);
     go(p.id);
-    const graph=p.querySelector<SVGSVGElement>('#overview svg.dag');
-    if (graph) {
-      const fold=graph.closest('details')!;
-      const wasOpen=fold.open;
-      fold.open=true;
+    for (const flow of all<HTMLElement>('.bf',p)) {
+      const fold=flow.closest('details');
+      const wasOpen=fold?.open;
+      if (fold) fold.open=true;
       await settle();
-      const guide=fold.querySelector<HTMLButtonElement>('summary [data-ui="help"]');
-      if (!guide || !document.getElementById(guide.getAttribute('aria-controls') ?? '') || fold.querySelector('.dag-wrap + ul'))
-        fail('graph-guide','#overview svg.dag','分批圖讀法須收在標題旁',p.id);
-      const view=graph.viewBox.baseVal;
-      for (const line of graph.querySelectorAll<SVGGraphicsElement>('.e,.lbl')) {
-        const b=line.getBBox();
-        if (b.x>=0 && b.y>=0 && b.x+b.width<=view.width+1 && b.y+b.height<=view.height+1) continue;
-        fail('graph-bounds','#overview svg.dag','分批圖連線或標籤超出圖框',p.id);
-        break;
+      const at='#'+flow.id;
+      if (fold) {
+        const guide=fold.querySelector<HTMLButtonElement>('summary [data-ui="help"]');
+        if (!guide || !document.getElementById(guide.getAttribute('aria-controls') ?? ''))
+          fail('graph-guide',at,'分批圖讀法須收在標題旁',p.id);
       }
-      fold.open=wasOpen;
+      const area=flow.querySelector<HTMLElement>('.bf-flow')!;
+      const box=area.getBoundingClientRect();
+      const out=area.scrollWidth>area.clientWidth+1 || all<HTMLElement>('a.bf-card',area).some(c=>{const r=c.getBoundingClientRect();return r.width>0&&(r.left<box.left-1||r.right>box.right+1)});
+      if (out) fail('graph-bounds',at,'分批圖卡片超出圖框',p.id);
+      const panel=flow.querySelector<HTMLElement>('.bf-panel');
+      if (panel && getComputedStyle(panel).position!=='fixed') {
+        const r=panel.getBoundingClientRect();
+        if (r.width>0 && r.left<box.right-1) fail('graph-bounds',at,'分批圖說明欄蓋住卡片',p.id);
+      }
+      if (fold) fold.open=!!wasOpen;
     }
     const help=all<HTMLButtonElement>('button[data-ui="help"]',p).find(b=>b.getBoundingClientRect().width>0);
     if (help) {

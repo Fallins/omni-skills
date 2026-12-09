@@ -14,7 +14,8 @@ import { READER_LABELS as R, tokenCss, uiCss, bindUi, diagramHelp, updateCount, 
  * 代號換名稱、連結、固定說明文字都由這裡產生；同一份輸入永遠產出同樣的文字。
  */
 /// <reference lib="dom" />
-import { circled, compressCodes, computeFinishStages, computeStages, isHard, renderGraphSvg, bindBatchGraphs, GRAPH_TIPS, stageClass } from './plan-graph.ts';
+import { circled, compressCodes, computeFinishStages, computeStages, isHard, stageClass } from './plan-graph.ts';
+import { batchFlowCss, bindBatchFlows, FLOW_TIPS, renderBatchFlow } from './plan-batch-flow.ts';
 export { compressCodes };
 import type { ImageEntry } from './plan-images.ts';
 import { figureVersionNote } from './plan-images.ts';
@@ -1256,8 +1257,8 @@ ${plan.settled.items.length ? `<h3 data-block="settled">已定案的重點</h3>$
   const wRows = plan.works
     .map((w) => `<tr><td class="code-col">${link(`#${w.id}`, w.id)}</td><td>${link(`#${w.id}`, esc(w.name))}${cardUpdate(plan,w.id)}</td><td class="stars">${stars(w.stars)}</td><td data-block="batches" class="batch ${stageClass(stages.get(w.id) ?? 1)}">${circled(stages.get(w.id) ?? 1)}</td><td class="batch ${stageClass(finishes.get(w.id) ?? 1)}">${circled(finishes.get(w.id) ?? 1)}</td><td>${depLinks(w)}</td><td>${parCell(w)}</td></tr>`)
     .join('');
-  const graphGuide = `<ul>${GRAPH_TIPS.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
-  const graph = renderGraphSvg(plan.works);
+  const graphGuide = `<ul>${FLOW_TIPS.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
+  const graph = renderBatchFlow(plan.works, { id: 'overview-flow', stars: true, print });
   const flowHelp = diagramHelp('overview-flow-help',graphGuide);
   const starRows = STAR_TABLE.map(([k, v]) => `<tr><td class="stars">${k}</td><td>${esc(v)}</td></tr>`).join('');
   if(plan.po?.development)pages.push({id:'development-plan',nav:'開發計畫',group:'開始',body:developmentHtml(plan,resolveImage,reviewVersion(plan) ? embeddedPoHtml(plan, inline, print, { manifest, image: resolveImage }) : undefined, print)});
@@ -1534,7 +1535,7 @@ figcaption .ver{color:var(--muted)}
 .sources{font-size:var(--small);color:var(--muted);margin-top:var(--s6)}
 .note{font-size:var(--small);color:var(--muted)}
 td.batch{font-size:var(--page);line-height:1;color:var(--sc,var(--ink));text-align:center}
-.batch,.dag{--sc:var(--muted)}.qid{font-weight:var(--bold);margin-right:var(--s1)}a.ref{font:var(--small) ui-monospace,SFMono-Regular,Menlo,monospace}
+.batch{--sc:var(--muted)}.qid{font-weight:var(--bold);margin-right:var(--s1)}a.ref{font:var(--small) ui-monospace,SFMono-Regular,Menlo,monospace}
 details.tip{display:inline-block;position:relative;margin:0 0 0 var(--s1);padding:0;border:0;border-radius:0;background:none;vertical-align:1px;font-weight:var(--normal)}
 details.tip>summary,details.tip[open]>summary{padding:0;margin:0;border:0}
 details.tip>summary{list-style:none;display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--soft);color:var(--muted);font:700 11px/1 sans-serif;cursor:pointer;padding:0}
@@ -1603,24 +1604,6 @@ body.lb-open{overflow:hidden}
 .code{display:inline-block;font:600 14px/1 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);color:var(--muted);border-radius:6px;padding:var(--s1) var(--s2);margin-right:var(--s2);vertical-align:3px}
 h3 .code{font-size:var(--small);padding:var(--s1) var(--s2)}td.code-col{font:600 13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
 .star-table{width:auto}.star-table td.stars{padding-right:var(--s6)}
-.plan-batch-graph{min-width:0;max-width:100%;margin:var(--s3) 0 var(--s4)}
-.dag-wrap{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--soft)}
-.dag{display:block;max-width:none;height:auto}.dag .stage{font-size:var(--small);font-weight:var(--medium);fill:var(--muted)}
-.dag .eg{color:var(--muted);opacity:.72}
-.dag .e,.dag .arrow-stem{fill:none;stroke:currentColor;stroke-width:1.45}.dag .arrow-head{fill:currentColor}
-.dag .part .e{stroke-dasharray:1.5 3;stroke-linecap:round}.dag .later .e{stroke-dasharray:5 4}
-.dag .hit{fill:none;stroke:transparent;stroke-width:12;pointer-events:stroke;cursor:help}
-.dag .later,[data-dense] .eg:not([data-adjacent]){visibility:hidden}
-[data-dense] .eg.part{opacity:.32}
-.has-active .eg:not(.is-related){opacity:.08}.has-active .eg:not(.is-related) .hit{pointer-events:none}
-.has-active .eg.is-related,.dag .eg:hover{visibility:visible;opacity:1;color:var(--accent)}
-.has-active .eg.is-related :is(.e,.arrow-stem),.dag .eg:hover :is(.e,.arrow-stem){stroke-width:2}
-.dag .n:focus-visible rect:not(.bar){stroke:var(--accent);stroke-width:2}
-.dag-dependencies{margin-top:var(--s2);font-size:var(--small)}.dag-dependencies summary{cursor:pointer;color:var(--muted)}
-@media print{.dag{max-width:100%}.dag-wrap{overflow:visible}.dag-dependencies{display:none}}
-.dag .bar{fill:var(--sc,var(--muted))}.dag .stage{fill:var(--sc,var(--muted))}
-.dag .n rect{fill:var(--paper);stroke:var(--line)}.dag .n:hover rect{stroke:var(--accent);fill:var(--soft)}
-.dag .name{font-size:var(--small);font-weight:var(--medium);fill:var(--ink)}.dag .meta{font-size:var(--small);fill:var(--act)}
 .pager{display:flex;justify-content:space-between;margin-top:var(--s8);padding-top:var(--s4);border-top:1px solid var(--line);font-size:var(--small)}
 button.field-help{display:inline-flex;align-items:center;justify-content:center;flex:none;margin-inline-start:var(--s1);padding:0;width:var(--section);height:var(--section);border:var(--hairline) solid var(--line);border-radius:50%;background:var(--soft);color:var(--muted);font-size:var(--small);font-weight:var(--medium);line-height:1;cursor:pointer;vertical-align:middle}
 button.field-help:hover{color:var(--ink);border-color:var(--muted)}
@@ -2013,12 +1996,12 @@ export function renderHtml(
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
 <style>${tokenCss}${CSS}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
-${uiCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
+${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>
 <main>
 ${pageHtml}
 </main>
-${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchGraphs.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
+${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchFlows.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
 `;
   } finally {
     editableMode = false;

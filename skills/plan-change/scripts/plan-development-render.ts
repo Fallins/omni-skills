@@ -73,7 +73,7 @@ export function developmentHtml(plan: Plan, image: (src: string) => string,
       return `<li id="brief-ms-${esc(m.id)}" class="mile-row"><div class="mile-id">${esc(m.id)}</div><div class="mile-name"><h4>${esc(m.name)}</h4><p>${esc(m.outcome)}</p>${tasks}</div><div class="mile-done"><span>完成條件</span><p>${esc(m.done)}</p>${m.when ? '<small>' + esc(m.when) + '</small>' : ''}</div><div class="mile-demo">${presented.map((x) => '<span>' + x + '</span>').join('')}</div></li>`;
     })
     .join('');
-  const flow = batchFlow(plan.works);
+  const flow = batchFlow(plan.works, print);
   const demoRows = b.demos
     .map((d, i) => {
       const audience = demoAudience(d, plan.po!.ports);

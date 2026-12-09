@@ -196,7 +196,7 @@ test('HTML：共用規格分組、API 彈窗與快照；快照內容不能跳出
   assert.ok(html.includes('<svg class="po-er"') && html.includes('<svg class="po-seq"'));
   assert.ok(!/alert\(1\)/.test(html), '快照裡的 script 被淨化掉');
   assert.ok(!html.includes('onerror'), '快照裡的事件屬性被拿掉');
-  assert.equal(html.match(/<\/script>/g)?.length, html.match(/<script>/g)?.length, 'script 標籤成對，沒有被快照提早關掉');
+  assert.equal(html.match(/<\/script>/g)?.length, html.match(/<script[\s>]/g)?.length, 'script 標籤成對，沒有被快照提早關掉');
   const print = renderHtml(p, { print: true });
   assert.ok(!print.includes('id="po-api-dlg"'), '列印版不放彈窗');
 });

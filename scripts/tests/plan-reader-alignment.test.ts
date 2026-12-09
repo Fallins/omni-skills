@@ -6,7 +6,8 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { renderHtml } from '../../skills/plan-change/scripts/plan-render.ts';
-import { bindBatchGraphs, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { batchFlowCss, bindBatchFlows, renderBatchFlow } from '../../skills/plan-change/scripts/plan-batch-flow.ts';
+import { tokenCss } from '../../skills/plan-change/scripts/plan-ui.ts';
 import { checkLedger } from '../../skills/plan-change/scripts/plan-coverage.ts';
 import { poPlan } from './fixtures/po-plan.ts';
 
@@ -87,12 +88,13 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
   await t.test('API without a document keeps the work card active',()=>{
     assert.equal(check(`(()=>{go('T1');const b=document.querySelector('#T1 a[data-api="#3"]');if (b.closest('details')) b.closest('details').open=true;b.click();const pg=document.querySelector('.page.active').id;document.querySelector('dialog[open]').close();return pg})()`),'T1');
   });
-  await t.test('same-column lines and labels fit, with instructions beside the title',()=>{
-    assert.deepEqual(check(`(()=>{go('overview');const svg=document.querySelector('#overview .dag');
-      const d=svg.closest('details');d.open=true;
-      const bounds=svg.viewBox.baseVal.width;
-      return [Array.from(svg.querySelectorAll('.e,.lbl')).every(e=>e.getBBox().x+e.getBBox().width<=bounds),!!d.querySelector('summary [data-ui=help]')]
-    })()`),[true,true]);
+  await t.test('batch cards stay inside the flow, beside the side panel, with instructions beside the title',()=>{
+    assert.deepEqual(check(`(()=>{go('overview');const flow=document.querySelector('#overview .bf');
+      const d=flow.closest('details');d.open=true;
+      const area=flow.querySelector('.bf-flow').getBoundingClientRect(), panel=flow.querySelector('.bf-panel').getBoundingClientRect();
+      return [Array.from(flow.querySelectorAll('a.bf-card')).every(c=>{const r=c.getBoundingClientRect();return r.left>=area.left-1&&r.right<=area.right+1}),
+        panel.left>=area.right-1,!!d.querySelector('summary [data-ui=help]')]
+    })()`),[true,true,true]);
   });
   await t.test('summary and rule text share the body size and retain labels at 700px',()=>{
     run('set','viewport','700','900');
@@ -153,23 +155,30 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
       })()`), [true,true,'#rule-S1-0002',true,true]);
     }
   });
-  await t.test('thirty independent starts keep every label inside the diagram after resizing',()=>{
-    const graph = renderGraphSvg(Array.from({length:30},(_,i)=>({
+  await t.test('thirty independent starts stay inside the flow, and pinning a card shows only its chain',()=>{
+    const flow = renderBatchFlow(Array.from({length:30},(_,i)=>({
       id:'T'+(i+1), name:'日期與時區', stars:2 as const,
       dependsOn:i ? [{id:'T1',later:true,note:'共用日期與時區設定'}] : []
-    })));
+    })),{id:'stress',stars:true});
     const stress = join(dir,'stages.html');
-    writeFileSync(stress,'<!doctype html><meta charset="utf-8"><style>.dag{font-size:13px;max-width:100%;height:auto}</style><div id="overview">'+graph+'</div><script>('+bindBatchGraphs.toString()+')()</script>');
+    writeFileSync(stress,'<!doctype html><meta charset="utf-8"><style>'+tokenCss+batchFlowCss+'</style><div id="overview">'+flow+'</div><script>('+bindBatchFlows.toString()+')()</script>');
     run('open',pathToFileURL(stress).href);
     for (const width of [375,1280]) {
       run('set','viewport',String(width),'900');
       assert.deepEqual(check(`(async()=>{
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-        const svg=document.querySelector('.dag'), w=svg.viewBox.baseVal.width;
-        return [svg.querySelectorAll('.n').length,svg.querySelectorAll('.e').length,
-          Array.from(svg.querySelectorAll('.lbl,.e')).every(x=>x.getBBox().x+x.getBBox().width<=w),
+        const area=document.querySelector('.bf-flow'), box=area.getBoundingClientRect();
+        return [area.querySelectorAll('a.bf-card').length,
+          Array.from(area.querySelectorAll('a.bf-card')).every(c=>{const r=c.getBoundingClientRect();return r.left>=box.left-1&&r.right<=box.right+1}),
           document.documentElement.scrollWidth<=innerWidth]
-      })()`),[30,29,true,true]);
+      })()`),[30,true,true]);
     }
+    assert.deepEqual(check(`(()=>{
+      const card=document.querySelector('a.bf-card[data-id="T2"]');card.click();
+      const only=document.querySelector('[data-only]');only.click();
+      const shown=Array.from(document.querySelectorAll('a.bf-card')).filter(c=>c.offsetParent).map(c=>c.dataset.id);
+      return [location.hash,shown,document.querySelector('.bf-panel h4').textContent]
+    })()`),['',['T1','T2'],'T2 日期與時區']);
   });
+
 });

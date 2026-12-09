@@ -1,11 +1,13 @@
-import { computeStages, GRAPH_TIPS, renderGraphSvg, type GraphNode } from './plan-graph.ts';
+import { computeStages } from './plan-graph.ts';
+import { FLOW_TIPS, renderBatchFlow, type FlowWork } from './plan-batch-flow.ts';
 import { diagramHelp, escapeUi } from './plan-ui.ts';
 
-export function batchFlow(works: GraphNode[]) {
-  const guide=diagramHelp('brief-flow-help','<ul>'+GRAPH_TIPS.map(t=>'<li>'+escapeUi(t)+'</li>').join('')+'</ul>');
+/** 開發計畫的分批流程圖：和工作總覽共用 plan-batch-flow 的版面，卡片不顯示星級。 */
+export function batchFlow(works: FlowWork[], print = false) {
+  const guide = diagramHelp('brief-flow-help', '<ul>' + FLOW_TIPS.map((t) => '<li>' + escapeUi(t) + '</li>').join('') + '</ul>');
   return {
     count: new Set(computeStages(works).values()).size,
-    help: guide.trigger+guide.content,
-    html: renderGraphSvg(works, 'development'),
+    help: guide.trigger + guide.content,
+    html: renderBatchFlow(works, { id: 'brief-task-flow', stars: false, print }),
   };
 }
