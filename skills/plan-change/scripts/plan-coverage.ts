@@ -495,7 +495,8 @@ function sectionLinks(rule: SpecRule, index: DocIndex | undefined, rules: readon
     const groupTargets = !fragment || matches.length || bySlug.length ? [] : rules.filter(r => r.doc === doc && r.text.startsWith(fragment+'**') && r.groups?.some(g => g.key === r.id));
     const group = groupTargets.length === 1 ? groupTargets[0] : undefined;
     const heading = headings.find(h => h.anchor === fragment)?.path ??
-      (local.length === 1 ? local[0].path : matches.length === 1 ? matches[0].path : localSlug.length === 1 ? localSlug[0].path : undefined) ?? group?.heading;
+      (local.length === 1 ? local[0].path : matches.length === 1 ? matches[0].path : localSlug.length === 1 ? localSlug[0].path
+        : !localSlug.length && bySlug.length === 1 ? bySlug[0].path : undefined) ?? group?.heading;
     return [{href,doc,heading,group:group?.id,label:heading ?? fragment}];
   });
 }

@@ -379,6 +379,21 @@ test('a linked section in the same source needs specific rules or a documented d
   assert.ok(check().some(e => e.path === 'coverage' && e.message.includes('引用')));
 });
 
+test('a page-style anchor finds a unique heading under another top section of the same source', t => {
+  const { p, dir, file, rules } = setup(t);
+  writeFileSync(join(dir,'spec.md'),'## 頁面\n同通則 1-b。\n## 通則\n### 1-b. A 組｜大廳 ↔ 我的\n顯示大廳。');
+  p.coverage = {sources:['spec.md'], index:'index.json', omissions:[], reviewHeadings:[{doc:'spec.md',heading:'頁面'}]};
+  const index = (headings: {path:string}[]) => writeFileSync(join(dir,'index.json'), JSON.stringify({docs:{'spec.md':{title:'規格',depth:0,headings,links:[]}}}));
+  index([{path:'頁面'},{path:'通則'},{path:'通則 › 1-b. A 組｜大廳 ↔ 我的'}]);
+  rules[0].display = [{text:'同通則 '},{link:{label:'1-b',href:'#1-b.-A-%E7%B5%84%EF%BD%9C%E5%A4%A7%E5%BB%B3-%E2%86%94-%E6%88%91%E7%9A%84'}}];
+  rules.push({...rule(10),heading:'通則 › 1-b. A 組｜大廳 ↔ 我的'});
+  writeFileSync(file,JSON.stringify({rules}));
+  p.ledger![0].references = [{doc:'spec.md',heading:'通則 › 1-b. A 組｜大廳 ↔ 我的',rules:[id(10)],why:'底部按鈕依 A 組切換'}];
+  assert.deepEqual(checkPlanData(p,dir).errors,[]);
+  index([{path:'頁面'},{path:'通則'},{path:'通則 › 1-b. A 組｜大廳 ↔ 我的'},{path:'附錄'},{path:'附錄 › 1-b. A 組｜大廳 ↔ 我的'}]);
+  assert.ok(checkPlanData(p,dir).errors.some(e => e.message.includes('S1-0001') && e.message.includes('1-b.-A-組')), '同名標題不只一個時不猜');
+});
+
 test('an unmapped input is traceable on the consuming card in both formats', t => {
   const {p,dir} = setup(t);
   const path = join(dir,'plan.json');
