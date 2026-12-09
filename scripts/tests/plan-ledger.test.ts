@@ -388,6 +388,7 @@ test('a page-style anchor finds a unique heading under another top section of th
   rules[0].display = [{text:'同通則 '},{link:{label:'1-b',href:'#1-b.-A-%E7%B5%84%EF%BD%9C%E5%A4%A7%E5%BB%B3-%E2%86%94-%E6%88%91%E7%9A%84'}}];
   rules.push({...rule(10),heading:'通則 › 1-b. A 組｜大廳 ↔ 我的'});
   writeFileSync(file,JSON.stringify({rules}));
+  assert.ok(checkPlanData(p,dir).errors.some(e => e.message.includes('S1-0001') && e.message.includes('「通則 › 1-b. A 組｜大廳 ↔ 我的」')), '未處理時訊息列出解析後的完整標題');
   p.ledger![0].references = [{doc:'spec.md',heading:'通則 › 1-b. A 組｜大廳 ↔ 我的',rules:[id(10)],why:'底部按鈕依 A 組切換'}];
   assert.deepEqual(checkPlanData(p,dir).errors,[]);
   index([{path:'頁面'},{path:'通則'},{path:'通則 › 1-b. A 組｜大廳 ↔ 我的'},{path:'附錄'},{path:'附錄 › 1-b. A 組｜大廳 ↔ 我的'}]);
