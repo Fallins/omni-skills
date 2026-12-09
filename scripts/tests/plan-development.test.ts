@@ -50,6 +50,8 @@ test('全案分析紀錄須已通過；規則與原文變動須重新核對，�
   assert.ok(developmentReceiptProblems(plan, dir).length);
   writeFileSync(path, JSON.stringify({ ticket: plan.ticket, developmentAnalysis: basis, events: [{ action: 'check' }] }));
   plan.coverage!.updates = 'changes.json';
+  plan.updateSummary = { schemaVersion: 1, updateId: 'new-update', planHash: 'a'.repeat(64),
+    appliedAt: null, approvedAt: null, items: [] };
   assert.deepEqual(developmentReceiptProblems(plan, dir), []);
   plan.works[0].summary += '新摘要';
   assert.ok(problems().length);

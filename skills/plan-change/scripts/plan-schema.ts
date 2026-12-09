@@ -2,6 +2,7 @@
  * 完整版計畫的結構（plan.json）與檢查。模型只填這份結構；字數、代號、關聯、路徑、圖片都由這裡把關。
  * 同一份 plan.json 換模型重跑，檢查結果一樣。規則說明見 ../references/plan-format.md。
  */
+import type { QuestionReview } from './plan-po-review.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { isPlanRelativeFile, loadManifest, planJsonPath } from './plan-files.ts';
@@ -10,7 +11,7 @@ import { ABS_PATH_RE, LIMITS, displayWidth, idsIn, length } from './lint-plan.ts
 import type { Dependency } from './plan-graph.ts';
 import { findCycles, isHard } from './plan-graph.ts';
 import type { PoSection, Port } from './plan-po.ts';
-import { checkPo, PORTS } from './plan-po.ts';
+import { allFields, checkPo, PORTS } from './plan-po.ts';
 
 /** 狀態標記：定案、建議、待確認。 */
 export const MARKS = ['done', 'suggest', 'open'] as const;
@@ -34,6 +35,15 @@ export type Trace = TraceStep[];
 /** 正文一項。text 可用 `code`、**粗體**、[文字](連結)。trace 是這一項的依據鏈（選填，可多條）。 */
 export interface Item {
   text: string;
+  /** 原待確認題的書籤。僅在 settled.items 使用。 */
+  closedQuestion?: string;
+  closedQuestionDetails?: {
+    title: string;
+    ask?: string;
+    works?: string[];
+    rules?: string[];
+    evidence?: Source[];
+  };
   mark?: Mark;
   /** 手寫工作重點所摘要的規則。 */
   rules?: string[];
@@ -91,6 +101,7 @@ export interface Figure {
 }
 
 export interface Question {
+  review?: QuestionReview;
   id: string;
   /** 短名稱，正文與卡片用它指這一題 */
   title: string;
@@ -106,12 +117,13 @@ export interface Question {
   impactNote?: string;
   background?: string;
   resolve: Item[];
-  canDoNow: string;
+  canDoNow?: string;
 }
 
 export interface ResourceAbsence { reason: string; source: string; quote: string }
+export interface ResourcePending { pending: true; reason: string; question: string }
 export interface WorkApiUse { id: string; use: string; fields: string[] }
-export interface WorkResourceReview { fieldQuestions?: Record<string,string>; localInputs?: Record<string,string>; translations: string[] | ResourceAbsence; apis: WorkApiUse[] | ResourceAbsence }
+export interface WorkResourceReview { fieldQuestions?: Record<string,string>; localInputs?: Record<string,string>; translations: string[] | ResourceAbsence; apis: WorkApiUse[] | ResourceAbsence | ResourcePending }
 
 export interface Work {
   resourceReview?: WorkResourceReview;
@@ -319,6 +331,7 @@ export interface Plan {
     sources: string[];
     omissions: { item: string; reason: string }[];
     /** 分批審閱的完整章節路徑。省略時核對完整規則檔。 */
+    referenceAppendix?: true;
     reviewHeadings?: { doc: string; heading: string }[];
     /** 此版完整拆條檔，以計畫所在目錄為準。 */
     rules?: string;
@@ -505,8 +518,8 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
       else entry.references.forEach((ref, j) => {
         if (!isPlanRelativeFile(ref?.doc) || !hasText(ref.heading)) fail(at + '.references[' + j + ']', '要填計畫旁的文件與標題路徑');
         const path = at + '.references[' + j + ']';
-        if (!Array.isArray(ref?.rules) || !ref.rules.length || ref.rules.some(id => !hasText(id)) || new Set(ref.rules).size !== ref.rules.length)
-          fail(path + '.rules', '補上支持結論的原句規則編號，至少一條且不能重複');
+        if (!Array.isArray(ref?.rules) || ref.rules.some(id => !hasText(id)) || new Set(ref.rules).size !== ref.rules.length)
+          fail(path + '.rules', '引用規則編號不能為空字串或重複；只引用章節時使用空陣列');
         if (!hasText(ref?.why) || [...ref.why].length > 60) fail(path + '.why', '用 60 字以內說明引用如何影響本條結論');
       });
     }
@@ -721,7 +734,10 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     text(`${p}.blocksNote`, q.blocksNote, FIELD_LIMITS.short, true);
     text(`${p}.impactNote`, q.impactNote, FIELD_LIMITS.note, true);
     text(`${p}.background`, q.background, FIELD_LIMITS.paragraph, true);
-    text(`${p}.canDoNow`, q.canDoNow, FIELD_LIMITS.canDoNow);
+    const canDoNow = q.canDoNow;
+    const optionalWork = plan.po?.presentationVersion === 1;
+    text(`${p}.canDoNow`, optionalWork && typeof canDoNow === 'string' && !canDoNow.trim() ? undefined : canDoNow,
+      FIELD_LIMITS.canDoNow, optionalWork);
     if (!IMPACTS.includes(q.impact)) fail(`${p}.impact`, `只能是 ${IMPACTS.join('、')}（${IMPACTS.map((k) => IMPACT_LABEL[k]).join('、')}）`);
     if (!Array.isArray(q.blocks)) fail(`${p}.blocks`, '要是陣列');
     else if (q.blocks.length === 0 && !q.blocksNote) fail(`${p}.blocks`, '沒有擋住特定工作時，要寫 blocksNote');
@@ -796,6 +812,35 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   items('scope.rationale', plan?.scope?.rationale, 0);
   sources('scope.sources', plan?.scope?.sources ?? []);
   items('settled.items', plan?.settled?.items, 0);
+  const closedIds = new Set<string>();
+  const closedRuleIds = new Set((Array.isArray(plan?.ledger) ? plan.ledger : []).map(row => row?.rule));
+  for (const [index, item] of (Array.isArray(plan?.settled?.items) ? plan.settled.items : []).entries()) {
+    const id = item?.closedQuestion;
+    const details = item?.closedQuestionDetails;
+    const path = `settled.items[${index}]`;
+    if (details !== undefined) {
+      if (id === undefined) fail(`${path}.closedQuestion`, '結案資訊需要原問題代號');
+      if (!details || typeof details !== 'object' || Array.isArray(details)) {
+        fail(`${path}.closedQuestionDetails`, '要是物件');
+      } else {
+        const at = `${path}.closedQuestionDetails`;
+        text(`${at}.title`, details.title, FIELD_LIMITS.heading);
+        text(`${at}.ask`, details.ask, FIELD_LIMITS.item, true);
+        for (const [key, valid] of [['works', workIds], ['rules', closedRuleIds]] as const) {
+          const refs = details[key];
+          if (refs === undefined) continue;
+          if (!Array.isArray(refs) || new Set(refs).size !== refs.length ||
+              refs.some(ref => typeof ref !== 'string' || !valid.has(ref)))
+            fail(`${at}.${key}`, '需引用存在且不重複的代號');
+        }
+        if (details.evidence !== undefined) sources(`${at}.evidence`, details.evidence);
+      }
+    }
+    if (id === undefined) continue;
+    if (typeof id !== 'string' || !ID_PATTERNS.question.test(id) || questionIds.has(id) || closedIds.has(id))
+      fail(`${path}.closedQuestion`, '需為已結案且唯一的問題代號');
+    closedIds.add(id);
+  }
   sources('settled.sources', plan?.settled?.sources ?? []);
   items('criticalPath', plan?.criticalPath, 1);
   (plan?.works ?? []).forEach((w, i) => {
@@ -852,7 +897,14 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     let manifest: ReturnType<typeof loadManifest>;
     try { manifest = loadManifest(planDir, plan.imageManifest); }
     catch (error) { fail('imageManifest', (error as Error).message); return issues; }
-    if (plan.po !== undefined) issues.push(...checkPo(plan, { manifest }).errors);
+    if (plan.po !== undefined) {
+      const poErrors = checkPo(plan, { manifest }).errors;
+      issues.push(...poErrors);
+      if (plan.po && !poErrors.length) for (const entity of plan.po.entities) for (const field of allFields(entity)) {
+        const evidence = (field.sources ?? []).flatMap(source => source.kind === 'local' ? [source.evidence] : []);
+        if (evidence.length) sources(`po.entities.${entity.id}.${field.code}.sources`, evidence);
+      }
+    }
     if (plan.ledger !== undefined) issues.push(...validateLedgerFields(plan, manifest));
   }
   function checkJsonPath(field: string, file: string, label: string): void {

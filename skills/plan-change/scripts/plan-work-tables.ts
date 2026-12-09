@@ -1,29 +1,58 @@
+import { reportFold, reportHeading, reportReference } from './plan-report-ui.ts';
+import { workCardPresentation } from './plan-po-review.ts';
 import type { Plan, Work, PlanIssue, ResourceAbsence } from './plan-schema.ts';
-import { partitionCopy, type PoCopy } from './plan-po.ts';
+import { allFields, partitionCopy, type PoCopy } from './plan-po.ts';
 import { copyRows, workCopies } from './plan-copy-render.ts';
-import { workInputs } from './plan-work-resources.ts';
+import { localInputBehaviors, workInputs } from './plan-work-resources.ts';
 import { apiChip } from './plan-po-render.ts';
-import { escapeUi as esc, workTable, copyReferenceTitle, foldGroup, link, READER_LABELS as R } from './plan-ui.ts';
+import { escapeUi as esc, workTable, copyReferenceTitle, foldGroup, link, workApiSummary, READER_LABELS as R } from './plan-ui.ts';
 
 const code = (s: string) => '<code>' + esc(s) + '</code>';
 const small = (s: string) => '<small>' + s + '</small>';
 export { workTable } from './plan-ui.ts';
+export function workLocalBehavior(plan: Plan, work: Work, href = '', md = false): {html:string; count:number} {
+  if(!workCardPresentation(plan)) return {html:'',count:0};
+  const {groups,count}=localInputBehaviors(plan,work);
+  const html=groups.map(g=>{
+    const title = [...g.models.values()].join('、');
+    return '<section class="po-work-local-behavior">' + (md ? '<h4>'+esc(title)+'</h4>' : reportHeading(title,4)) +
+    '<ul>'+[...g.rules].map(([id,value])=>'<li>'+esc(value)+' '+
+      (md ? link(href+'#rule-'+id,'規格 '+esc(id)) : reportReference({kind:'spec',id},'compact'))+'</li>').join('')+
+    '</ul><p class="sub">'+[...g.models].map(([id,name])=>link(href+'#po-'+id,'查資料模型：'+esc(name))).join('、')+'</p></section>';
+  }).join('');
+  return {html,count};
+}
 export function workResourceTables(plan: Plan, work: Work, md = false, href = '', print = false, resourceWarnings?: PlanIssue[]): string {
   const review = work.resourceReview;
   if (!review || !plan.po) return '';
+  const modern = !md && workCardPresentation(plan);
   const verification = (kind: string, subject: string) => {
     const issue = resourceWarnings?.find(i => i.code === kind && i.subject === work.id+':'+subject);
     if (issue) return small(esc(issue.message));
     return resourceWarnings ? '' : small(esc('未驗證 ' + subject + ' · 此輸出未附審核結果'));
   };
-  const inputGaps = workInputs(plan,work).missing.map(field => {
+  const byQuestion = new Map<string,{title:string; fields:string[]}>();
+  const inputGaps = workInputs(plan,work).missing.flatMap(field => {
     const issue = resourceWarnings?.find(w => w.code === 'work-input-unverified' && w.subject === work.id+':'+field);
     const qid = review.fieldQuestions?.[field];
     const q = plan.questions.find(item => item.id === qid);
-    return '<li>' + esc(issue?.message ?? '資料來源待確認 · '+field) + (q ? ' · ' + link((md ? href : '')+'#'+q.id,esc(q.title ?? q.id)) : '') + '</li>';
+    const dot=field.indexOf('.');
+    const entity=plan.po?.entities.find(e=>e.id===field.slice(0,dot));
+    const name=(entity && allFields(entity).find(f=>f.code===field.slice(dot+1))?.name) || field;
+    const label=modern ? '<span title="'+esc(issue?.message ?? field)+'">'+esc(name)+'</span>' : code(field);
+    if (!q) return ['<li>資料來源待確認：'+label+'</li>'];
+    const item=byQuestion.get(q.id) ?? {title:q.title || q.id,fields:[]};
+    item.fields.push(label);
+    byQuestion.set(q.id,item);
+    return [];
   });
-  const localInputs = Object.entries(review.localInputs ?? {}).map(([field,rule]) =>
-    '<li>前端取得 · '+code(field)+' · '+link((md ? href : '')+'#rule-'+rule,esc(rule))+'</li>');
+  const questionGaps=[...byQuestion].map(([id,{title,fields}])=>
+    '<li>'+link((md?href:'')+'#'+id,esc(id===title?id:id+' '+title))+
+    '<br>受影響欄位：'+fields.join('、')+'</li>'
+  );
+  const shownInBehavior = workCardPresentation(plan) ? localInputBehaviors(plan,work).covered : new Set<string>();
+  const localInputs = Object.entries(review.localInputs ?? {}).filter(([field])=>!shownInBehavior.has(field)).map(([field,rule]) =>
+    '<li>前端取得 · '+code(field)+' · '+(modern ? reportReference({kind:'spec',id:rule},'compact') : link((md ? href : '')+'#rule-'+rule,esc(rule)))+'</li>');
   const empty = (proof: ResourceAbsence) =>
     '<p class="work-absence">' +
     esc(proof.reason) +
@@ -50,36 +79,36 @@ export function workResourceTables(plan: Plan, work: Work, md = false, href = ''
         ];
       })
     : [];
-  const primary = !main.length && reused.length ? '' : foldGroup(
-    R.workCopy + '（' + main.length + ' 筆）',
-    Array.isArray(copies) ? copyTable(main, 'main') : empty(copies),
-    print || md, { class: 'work-resource work-copy-fold' },
-  );
-  const reference = reused.length ? foldGroup(
-    copyReferenceTitle(reused.length, !main.length), copyTable(reused, 'reuse'),
-    print || md, { class: 'work-resource work-copy-fold copy-reference' },
-  ) : '';
-  const apiTitle = R.workApi + '（' + apiRows.length + ' 筆）';
+  const fold = (kind:'resource-copy'|'resource-reuse'|'resource-api', title:string, meta:string, body:string, open:boolean, legacyClass:string) =>
+    modern ? reportFold(title,body,{kind,meta,open}) : foldGroup(title+meta,body,open,{class:legacyClass});
+  const primary = !main.length && reused.length ? '' : fold('resource-copy', R.workCopy,'（'+main.length+' 筆）',
+    Array.isArray(copies) ? copyTable(main,'main') : empty(copies), print || md,'work-resource work-copy-fold');
+  const reference = reused.length ? modern ?
+    reportFold(!main.length ? R.workCopy + ' · ' + R.copyAllReuse : R.copyReuse,copyTable(reused,'reuse'),
+      {kind:'resource-reuse',meta:'（'+reused.length+' 筆）',open:print||md}) :
+    foldGroup(copyReferenceTitle(reused.length,!main.length),copyTable(reused,'reuse'),print||md,{class:'work-resource work-copy-fold copy-reference'}) : '';
   const apiBody = Array.isArray(apis)
     ? workTable(R.workApi, ['本卡用途', 'Method 與路徑', '使用欄位或回應'], apiRows)
-    : empty(apis);
+    : 'pending' in apis ? '<p class="work-pending">API 待交　' + esc(apis.reason) + ' · ' + link((md ? href : '') + '#' + apis.question, esc(apis.question)) + '</p>' : empty(apis);
+  const apiMeta = workApiSummary(Array.isArray(apis) ? apiRows.length : 'pending' in apis ? 'pending' : 'absent');
+  const gaps=[...questionGaps,...inputGaps,...localInputs];
   return (
-    (inputGaps.length || localInputs.length ? '<ul>'+[...inputGaps,...localInputs].join('')+'</ul>' : '') +
+    (gaps.length ? '<ul>'+gaps.join('')+'</ul>' : '') +
     (md ? '' : '<div data-work-resources>') +
     primary + reference +
-    foldGroup(apiTitle, apiBody, print, { class: 'work-resource work-api-fold' }) +
+    fold('resource-api',R.workApi,apiMeta,apiBody,print,'work-resource work-api-fold') +
     (md ? '' : '</div>')
   );
 }
 
 export const workTableCss = `
-.copy-id{font-size:var(--small);font-weight:var(--normal);white-space:nowrap}
+.copy-id{font-size:var(--small);font-weight:var(--normal);overflow-wrap:anywhere}
 .rule-annotation{display:grid;grid-template-columns:6em minmax(0,1fr);align-items:baseline;
   column-gap:var(--s2);margin:var(--s3) 0;overflow-wrap:anywhere}
 .rule-annotation>b{font-size:var(--small);color:var(--muted)}
 .annotation-body{min-width:0}
 .annotation-copy,.annotation-body>button{margin-top:var(--s1)}
-.annotation-link{white-space:nowrap;font-size:var(--small);color:var(--muted)}
+.annotation-link{overflow-wrap:anywhere;font-size:var(--small);color:var(--muted)}
 @media(max-width:480px){
   .rule-annotation{grid-template-columns:minmax(0,1fr);row-gap:var(--s1)}
 }

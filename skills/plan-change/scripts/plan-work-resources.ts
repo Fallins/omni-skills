@@ -95,6 +95,37 @@ export function workInputs(plan: Plan, work: Work) {
   return {inputs,ownedFields,mappings,missing};
 }
 
+/** The resource mapping remains the evidence for where values come from.
+ * Use the same confirmed work-owned rule once to explain why the fields are needed. */
+export function localInputBehaviors(plan: Plan, work: Work) {
+  const rules = new Map<string,{text:string; models:Map<string,string>}>();
+  const covered = new Set<string>();
+  for (const [field,rule] of Object.entries(work.resourceReview?.localInputs ?? {})) {
+    const dot=field.indexOf('.');
+    if(dot<1) continue;
+    const entity=plan.po?.entities.find(e=>e.id===field.slice(0,dot));
+    if(!entity || !allFields(entity).some(f=>f.code===field.slice(dot+1))) continue;
+    const entry=plan.ledger?.find(e=>e.rule===rule && e.works?.includes(work.id));
+    if(!entry?.now?.evidence?.length) continue;
+    const result=entry.status==='add' || entry.status==='change' ? entry.change :
+      entry.status==='same' && entry.keep ? entry.now.text : undefined;
+    if(!specified(result)) continue;
+    const behavior = rules.get(rule) ?? {text:result.trim(),models:new Map<string,string>()};
+    behavior.models.set(entity.id,entity.name);
+    rules.set(rule,behavior);
+    covered.add(field);
+  }
+  // Keep a rule and its model links together, without repeating the rule across models.
+  const groups = new Map<string,{models:Map<string,string>; rules:Map<string,string>}>();
+  for (const [id,behavior] of rules) {
+    const key = JSON.stringify([...behavior.models.keys()].sort());
+    const group = groups.get(key) ?? {models:behavior.models,rules:new Map<string,string>()};
+    group.rules.set(id,behavior.text);
+    groups.set(key,group);
+  }
+  return {groups:[...groups.values()],covered,count:rules.size};
+}
+
 /** Audit the manifest against independent evidence. Unassigned work and empty lists cannot mean "none". */
 export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, warnings: PlanIssue[] = [], snapshots: ApiSnapshots = {}): PlanIssue[] {
   if (!plan.po) return [];
@@ -196,6 +227,21 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
         continue;
       }
       if (!Array.isArray(value)) {
+        if (typeof value !== 'object') {
+          fail('須填寫項目清單或結構化的待確認與不適用資料');
+          continue;
+        }
+        if (kind === 'apis' && 'pending' in value) {
+          const q = plan.questions.find(q => q.id === value.question);
+          if (value.pending !== true || !specified(value.reason) || !q?.blocks.includes(work.id))
+            fail('待交 API 須寫明受影響的串接與本卡對應的待確認問題');
+          if (required.apis.size) fail('已有明確 API 使用，請登記 ' + [...required.apis].join('、'));
+          continue;
+        }
+        if ('pending' in value) {
+          fail('翻譯須列出文案項目或提出不使用的來源');
+          continue;
+        }
         if (
           kind === 'translations' &&
           (visibleCopy || ownEntries.some((e) => e.kind === 'content' && ['change', 'add'].includes(e.status)))
@@ -228,7 +274,7 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
           if (!required.translations.has(id)) {
             const otherProof = review?.apis;
             const proofs = [
-              ...(otherProof && !Array.isArray(otherProof) ? [otherProof] : []),
+              ...(otherProof && !Array.isArray(otherProof) && !('pending' in otherProof) ? [otherProof] : []),
               ...ownRules.map(r => ({source:r.doc,quote:r.text,reason:r.text})),
             ];
             const absence = proofs.find(p => omissionSource(p, 'translations', plan, work, ownRules, dir));

@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { renderHtml } from '../../skills/plan-change/scripts/plan-render.ts';
-import { bindOverviewGraph, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
+import { bindBatchGraphs, renderGraphSvg } from '../../skills/plan-change/scripts/plan-graph.ts';
 import { checkLedger } from '../../skills/plan-change/scripts/plan-coverage.ts';
 import { poPlan } from './fixtures/po-plan.ts';
 
@@ -50,17 +50,19 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
   writeFileSync(file,renderHtml(p,{rules:[rule,{...rule,id:'S1-0002',heading:'月份',groups:[{key:'month',title:'跨月'}],text:'跨月日期'}],resourceWarnings:[],snapshots:{'#2':{spec:api.spec,html:snapshot,sourceVersion:'1',capturedAt:'2026-01-01'}}}));
   run('--allow-file-access','open',pathToFileURL(file).href);
   check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
-  await t.test('same question returns to the actual originating row; work and direct entry return to the map',()=>{
+  await t.test('same question returns to each originating row; work and direct entry offer exact choices',()=>{
     for(const id of ['rule-S1-0001','rule-S1-0002']){
       assert.deepEqual(check(`(()=>{go('spec-map');const row=document.getElementById('${id}');row.querySelector('a[href="#Q1"]').click();
         const q=document.querySelector('#Q1');const back=q.querySelector('[data-return-spec]');
         const result=[location.hash,!!q.querySelector('a[href="#T1"]'),back?.getAttribute('href')];back?.click();
         return [...result,location.hash,!!row.getClientRects().length]})()`),['#Q1',true,'#'+id,'#'+id,true]);
     }
-    assert.equal(check(`(()=>{go('T1');document.querySelector('#T1 a[href="#Q1"]').click();return document.querySelector('#Q1 [data-return-spec]').hash})()`),'#spec-map');
+    const choices = "[...document.querySelectorAll('#Q1 [data-spec-choices] a')].map(a=>a.hash)";
+    check(`(()=>{go('T1');document.querySelector('#T1 a[href="#Q1"]').click();return true})()`);
+    assert.deepEqual(check(choices), ['#rule-S1-0001','#rule-S1-0002']);
     run('open','about:blank');
     run('open',pathToFileURL(file).href+'#Q1');
-    assert.equal(check("document.querySelector('#Q1 [data-return-spec]').hash"),'#spec-map');
+    assert.deepEqual(check(choices), ['#rule-S1-0001','#rule-S1-0002']);
     check('window.go = id => document.querySelector(\'.toc a[href="#\'+id+\'"]\').click(); true');
   });
   await t.test('table Response folds independently even with non-JSON and restores both openers',()=>{
@@ -68,7 +70,7 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
       assert.deepEqual(check(`(async()=>{
         go("${id}");
         const b=document.querySelector('#${id} ${tag}[data-api="#2"]');
-        if(b.closest('details')) b.closest('details').open=true;
+        for(let fold=b.closest('details');fold;fold=fold.parentElement.closest('details')) fold.open=true;
         b.focus();b.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
         const d=document.querySelector("dialog[open]"), out=[];
         const part=[...d.querySelectorAll("summary")].find(s=>s.textContent.trim()==='Response');
@@ -157,7 +159,7 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
       dependsOn:i ? [{id:'T1',later:true,note:'共用日期與時區設定'}] : []
     })));
     const stress = join(dir,'stages.html');
-    writeFileSync(stress,'<!doctype html><meta charset="utf-8"><style>.dag{font-size:13px;max-width:100%;height:auto}</style><div id="overview">'+graph+'</div><script>('+bindOverviewGraph.toString()+')()</script>');
+    writeFileSync(stress,'<!doctype html><meta charset="utf-8"><style>.dag{font-size:13px;max-width:100%;height:auto}</style><div id="overview">'+graph+'</div><script>('+bindBatchGraphs.toString()+')()</script>');
     run('open',pathToFileURL(stress).href);
     for (const width of [375,1280]) {
       run('set','viewport',String(width),'900');

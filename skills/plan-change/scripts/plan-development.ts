@@ -1,3 +1,4 @@
+import { reviewVersion } from './plan-po-review.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -16,6 +17,13 @@ export interface Milestone {
   when?: string;
 }
 export interface DemoSession {
+  id?: string;
+  purpose?: 'pre-release' | 'interim';
+  reason?: string;
+  date?: string;
+  preparation?: string[];
+  agenda?: {title: string; scenarios: string[]}[];
+  notes?: string;
   name: string;
   after: string;
   covers: string[];
@@ -31,6 +39,7 @@ export interface DevelopmentBasis {
 }
 export interface Development {
   format: 1;
+  status?: 'proposal';
   basis: DevelopmentBasis;
   purpose: string;
   scope?: string;
@@ -52,8 +61,8 @@ function canonical(value: unknown): string {
   );
 }
 export function developmentPlanHash(plan: Plan): string {
-  const { po, coverage, ruleUpdates: _, ...base } = plan;
-  // Confirming a review adds a baseline pointer. The actual rules and conclusions remain inputs.
+  const { po, coverage, ruleUpdates: _, updateSummary: _summary, ...base } = plan;
+  // Published summaries and baseline pointers are generated from the plan. The rules and conclusions remain inputs.
   const { updates: baselineFile, ...analysisCoverage } = coverage ?? {};
   const { development: __, ...inputs } = po ?? {};
   return hash(canonical({ ...base, coverage: analysisCoverage, po: inputs }));
@@ -173,6 +182,7 @@ export function developmentProblems(plan: Plan, subtasks: string[]): string[] {
   if (dev === undefined) return [];
   try {
     assert.ok(dev && dev.format === 1, '開發計畫格式需為 1');
+    assert.ok(dev.status === undefined || dev.status === 'proposal', '開發計畫狀態無效');
     const issues = completeAnalysisProblems(plan);
     assert.ok(!issues.length, issues.join('；'));
     assert.ok(dev.basis && dev.basis.plan === developmentPlanHash(plan), '計畫內容已變動，請重新核對里程碑與 Demo');
@@ -215,7 +225,22 @@ export function developmentProblems(plan: Plan, subtasks: string[]): string[] {
     for (const id of allWorks) assert.ok(covered.has(id), '工作卡尚未對到里程碑 ' + id);
     assert.ok(Array.isArray(dev.demos), 'Demo 場次須使用清單');
     const order = ['M0', ...milestones.keys()];
+    const demoIds = new Set<string>();
+    if (reviewVersion(plan)) {
+      assert.equal(dev.demos.filter(d => d.purpose === 'pre-release').length, 1, '全案須有一場交付前對外成果 Demo');
+    }
     for (const d of dev.demos) {
+      if (reviewVersion(plan)) {
+        assert.ok(d.id && /^[a-z][\w-]*$/i.test(d.id) && !demoIds.has(d.id), 'Demo 場次 ID 無效或重複');
+        demoIds.add(d.id);
+        if (d.purpose === 'pre-release')
+          assert.ok(d.audience === 'public' && d.after === order.at(-1) && order.slice(1).every(id => d.covers.includes(id)),
+            '交付前 Demo 須在最後一個里程碑後對外展示，涵蓋全部交付里程碑');
+        else {
+          assert.ok(d.purpose === 'interim' && d.reason && d.audience, '額外 Demo 需要場次類型及安排原因');
+          text(d.reason);
+        }
+      }
       [d.name, d.show].forEach(text);
       assert.ok(d.audience === undefined || ['internal', 'public'].includes(d.audience), '未知的 Demo 類型');
       if (d.attendees !== undefined) {
@@ -230,6 +255,13 @@ export function developmentProblems(plan: Plan, subtasks: string[]): string[] {
         for (const s of milestones.get(id)?.stages ?? []) stageMap.get(s)!.scenarios.forEach((x) => available.add(x));
       }
       ids(d.scenarios, available, '里程碑驗收情境');
+      for (const row of d.agenda ?? []) {
+        text(row.title);
+        ids(row.scenarios, new Set(d.scenarios), 'Demo 議程情境');
+      }
+      for (const note of d.preparation ?? []) text(note);
+      if (d.notes) text(d.notes);
+      if (d.date) text(d.date);
     }
     return [];
   } catch (e) {

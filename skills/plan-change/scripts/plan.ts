@@ -1,3 +1,5 @@
+import { reviewProblems, reviewVersion } from './plan-po-review.ts';
+import { copyAuditCsv, copyCsvName } from './plan-po-review-render.ts';
 import {loadUpdateSummary} from './plan-update-summary.ts';
 import {checkWorkResources} from './plan-work-resources.ts';
 import {developmentProblems, developmentReceiptProblems} from './plan-development.ts';
@@ -24,7 +26,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMain, lintPlan } from './lint-plan.ts';
 import { checkCoverage, checkLedger, checkQuotes, checkSections, checkTraces, loadIndex, loadLedgerRules } from './plan-coverage.ts';
-import {planJsonPath} from './plan-files.ts';
+import {hasPoDeliveryPolicy, planJsonPath} from './plan-files.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {resolveLedger} from './plan-coverage.ts';
 import type {RuleUpdates} from './plan-schema.ts';
@@ -100,15 +102,17 @@ export function checkPlan(path: string, beforeDevelopment=false): CheckResult {
 export function checkPlanData(plan: Plan, dir: string): CheckResult {
   const fieldErrors = validatePlan(plan, dir);
   if (fieldErrors.length) return { ok: false, errors: fieldErrors, warnings: [], coverageTotal: 0 };
-  if(plan.po?.development!==undefined){
-    const problems=developmentProblems(plan,poSubtasks(plan).map(([name])=>name));
-    if(!problems.length)problems.push(...developmentReceiptProblems(plan,dir));
-    if(problems.length)return {ok:false,errors:problems.map(message=>({path:'po.development',message})),warnings:[],coverageTotal:0};
-  }
   let rules: SpecRule[] = [];
   if (plan.ledger !== undefined) {
     try { rules = loadLedgerRules(plan, dir); }
     catch (e) { return { ok: false, errors: [{ path: 'rules', message: (e as Error).message }], warnings: [], coverageTotal: 0 }; }
+  }
+  const reviewErrors = reviewProblems(plan, rules);
+  if (reviewErrors.length) return { ok: false, errors: reviewErrors, warnings: [], coverageTotal: 0 };
+  if(plan.po?.development!==undefined){
+    const problems=developmentProblems(plan,poSubtasks(plan).map(([name])=>name));
+    if(!problems.length)problems.push(...developmentReceiptProblems(plan,dir));
+    if(problems.length)return {ok:false,errors:problems.map(message=>({path:'po.development',message})),warnings:[],coverageTotal:0};
   }
   try { reviewRecord(plan,dir,rules); }
   catch (e) { return {ok:false,errors:[{path:'coverage.updates',message:(e as Error).message}],warnings:[],coverageTotal:0}; }
@@ -238,14 +242,26 @@ export function renderPlan(
 ): RenderResult {
   path=publishedPlanPath(path);
   const immutable=/\/\.po-updates\/[^/]+\/versions\/[a-f0-9]{64}\/files\//.test(path);
-  const check = checkPlan(path);
-  if (!check.ok) return { ...check, files: [] };
-  const plan = loadPlan(path);
+  const input = readFileSync(path);
+  const plan = JSON.parse(input.toString('utf8')) as Plan;
   const dir = dirname(resolve(path));
+  const check = checkPlanData(plan, dir);
+  if (!check.ok) return { ...check, files: [] };
+  const referenceAppendix = hasPoDeliveryPolicy(dir, path, plan.ticket);
+  const fullPoDelivery = referenceAppendix && plan.coverage?.reviewHeadings === undefined;
+  if (fullPoDelivery && !plan.po?.development) {
+    return { ...check, ok: false, files: [], errors: [
+      { path: 'po.development', message: '全案審閱需有開發計畫；先跑 po-plan check --development 並完成編排' },
+    ] };
+  }
   const manifest = loadManifest(dir, plan.imageManifest);
   const base = join(dir, basename(path).replace(/\.json$/, ''));
   const files = [`${base}.md`, `${base}.html`];
+  const digest = createHash('sha256').update(input).digest('hex');
+  const csvName = reviewVersion(plan) && plan.po?.copy.length ? copyCsvName(plan, basename(path)) : undefined;
+  const csv = csvName ? {file:join(dir, csvName), text:copyAuditCsv(plan, digest)} : undefined;
   const foreign = files.filter((f) => existsSync(f) && !readFileSync(f, 'utf8').includes(GENERATED_MARK));
+  if (csv && existsSync(csv.file) && !readFileSync(csv.file, 'utf8').startsWith('\uFEFF"文案 ID","端","版本",')) foreign.push(csv.file);
   const htmlOurs = existsSync(files[1]) && readFileSync(files[1], 'utf8').includes(GENERATED_MARK);
   if (opts.pdf && existsSync(`${base}.pdf`) && !htmlOurs) foreign.push(`${base}.pdf`);
   if (foreign.length) {
@@ -254,8 +270,20 @@ export function renderPlan(
   }
   plan.updateSummary=loadUpdateSummary(path);
   const rules = plan.ledger ? loadLedgerRules(plan, dir) : undefined;
+  if (referenceAppendix && rules) {
+    const docs = new Set([...(plan.coverage?.sources ?? []), ...(plan.coverage?.linked ?? [])]);
+    const unknown = [...new Set(rules.filter(rule => !docs.has(rule.doc)).map(rule => rule.doc))];
+    if (unknown.length) {
+      return { ...check, ok: false, files: [], errors: unknown.map(doc => ({
+        path: 'coverage', message: '拆條來源未列為主規格或引用文件：' + doc,
+      })) };
+    }
+  }
   plan.ruleUpdates = reviewRecord(plan,dir,rules ?? []);
-  const markdown = renderMarkdown(plan, { manifest, rules, resourceWarnings:check.warnings, planHref: encodeURIComponent(basename(files[1])) });
+  const deliveryMark = fullPoDelivery
+    ? '<!-- po-plan-delivery: ' + digest + ' -->' : '';
+  const markdown = renderMarkdown(plan, { manifest, rules, referenceAppendix, resourceWarnings:check.warnings, copyCsv:csvName, planHref: encodeURIComponent(basename(files[1])) }) +
+    (deliveryMark ? deliveryMark + '\n' : '');
   const docs = plan.coverage && (plan.ledger || plan.coverage.sections)
     ? [...plan.coverage.sources, ...(plan.coverage.linked ?? [])]
     : undefined;
@@ -270,19 +298,24 @@ export function renderPlan(
   const image = plan.imageMode === 'local' ? localReviewImages(dir, embedded) : embedded;
   const notes = !plan.imageMode && opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
   const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
-  const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, resourceWarnings:check.warnings });
+  const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, referenceAppendix, copyCsv:csvName, head: deliveryMark, resourceWarnings:check.warnings });
   const printCompress = opts.pdf && opts.printCompress !== null ? (opts.printCompress ?? (compress ? findCompressor('print') : undefined)) : undefined;
-  const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,resourceWarnings:check.warnings }) : undefined;
+  const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,referenceAppendix,copyCsv:csvName,resourceWarnings:check.warnings }) : undefined;
   const violations = [html, ...(printed ? [printed] : [])].flatMap((candidate,i) =>
     uiCheck(candidate, {print: i === 1}).map(issue => ({...issue, path:(i?'print':'html')+'#'+issue.page+' '+issue.selector,message:issue.rule+' · '+issue.text})));
   if (violations.length) return {...check,ok:false,errors:violations,files:[]};
+  if (csv) files.push(csv.file);
   if(immutable) {
-    if(opts.pdf || readFileSync(files[0],'utf8')!==markdown || readFileSync(files[1],'utf8')!==html)
+    if(opts.pdf || readFileSync(files[0],'utf8')!==markdown || readFileSync(files[1],'utf8')!==html || (csv && (!existsSync(csv.file) || readFileSync(csv.file,'utf8')!==csv.text)))
       return {...check,ok:false,errors:[{path,message:'封存版本與渲染結果不符；請在隔離目錄核對'}],files:[]};
     return {...check,files};
   }
+  if (fullPoDelivery && !input.equals(readFileSync(path))) {
+    return { ...check, ok: false, files: [], errors: [{ path, message: '計畫內容在產出期間已變動，請重跑 render' }] };
+  }
   writeFileSync(files[0], markdown);
   writeFileSync(files[1], html);
+  if (csv) writeFileSync(csv.file, csv.text);
   if (printed !== undefined) {
     const printPath = `${base}.print.html`;
     writeFileSync(printPath, printed);

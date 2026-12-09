@@ -283,11 +283,34 @@ test('the batch graph is drawn by the script with links, solid and dashed edges'
     { id: 'T2', name: '路由', stars: 4, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
     { id: 'T3', name: '首頁', stars: 4, dependsOn: [{ id: 'T1', note: '清單' }, { id: 'T2', note: '入口', later: true }] },
   ]));
-  assert.match(svg, /<a href="#T2" class="n n-T2 s2">/);
+  assert.match(svg, /<a href="#T2" class="n n-T2 s2" aria-label="T2 路由"/);
   assert.equal((svg.match(/class="eg from-T1 to-T[23] k-T1-T[23]"/g) ?? []).length, 2);
   assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 later"/);
   assert.match(svg, /第 1 批：不用等其他工作/);
   assert.match(svg, /<title>首頁 要等 路由：入口（串接時才要）<\/title>/);
+});
+
+test('the question appendix and bookmark remain available when every question is resolved', () => {
+  const input = plan();
+  input.questions = [];
+  input.settled.items.push({
+    closedQuestion: 'Q1',
+    closedQuestionDetails: {
+      title: '側欄入口',
+      ask: '側欄要去哪裡？',
+      works: ['T1'],
+      evidence: [{ label: '確認紀錄', href: 'guide.md' }],
+    },
+    mark: 'done',
+    text: '側欄開啟大廳。',
+  });
+  for (const output of [renderHtml(input), renderMarkdown(input)]) {
+    assert.equal((output.match(/id="Q1"/g) ?? []).length, 1);
+    assert.match(output, /id="resolved-questions"/);
+    assert.match(output, /已解決（1 題）/);
+    assert.match(output, /原問題[\s\S]*側欄要去哪裡？[\s\S]*最終決議[\s\S]*側欄開啟大廳。/);
+    assert.match(output, /確認紀錄/);
+  }
 });
 
 test('codes are shown in tables and headings by the script', () => {
@@ -356,17 +379,15 @@ test('tooltips, the collapsed star table and the gallery are rendered', () => {
   assert.doesNotMatch(html, /要拍板的事/);
 });
 
-test('edge notes are drawn on the graph and shown when hovering a work or a line', () => {
+test('the shared graph exposes dependency notes by edge, node and detail panel', () => {
   const svg = renderGraphSvg([
     { id: 'T1', name: '資料接入', stars: 5, dependsOn: [] },
     { id: 'T2', name: '路由', stars: 4, dependsOn: [{ id: 'T1', note: '導覽資料' }] },
   ]);
   assert.match(svg, /<path class="hit" d="[^"]+"><title>路由 要等 資料接入：導覽資料<\/title><\/path>/);
-  assert.match(svg, /<text class="lbl lt from-T1 to-T2 k-T1-T2" x="\d+" y="\d+" text-anchor="end">導覽資料<\/text>/);
-  assert.match(svg, /<text class="lbl ls from-T1 to-T2 k-T1-T2" x="\d+" y="\d+" text-anchor="start">導覽資料<\/text>/);
-  assert.match(svg, /\.dag:has\(\.n-T1:hover\) \.lbl\.lt\.from-T1,\.dag:has\(\.n-T1:hover\) \.lbl\.ls\.to-T1\{opacity:1\}/);
-  assert.match(svg, /\.dag:has\(\.eg\.k-T1-T2:hover\) \.lbl\.lt\.k-T1-T2\{opacity:1\}/);
-  assert.ok(svg.indexOf('class="labels"') > svg.indexOf('class="nodes"'), '說明文字畫在方塊上層');
+  assert.match(svg, /aria-description="T1 → T2 · 等完整交付：導覽資料"/);
+  assert.match(svg, /工作相依明細/);
+  assert.match(svg, /<li>T1 → T2 · 等完整交付：導覽資料<\/li>/);
 });
 
 test('batch numbers remain identifiable with the shared text color', () => {
@@ -505,7 +526,7 @@ test('waiting for part of another work starts in the next batch but does not del
   assert.deepEqual(Object.fromEntries(computeFinishStages(nodes)), { T1: 1, T2: 2, T3: 3 });
   const svg = renderGraphSvg(nodes);
   assert.match(svg, /class="eg from-T2 to-T3 k-T2-T3 part"/);
-  assert.match(svg, /外框參數（部分）/);
+  assert.match(svg, /等部分交付：外框參數/);
 
   const p = plan();
   p.works[1].dependsOn[0].part = true;

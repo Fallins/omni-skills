@@ -1,3 +1,4 @@
+import type { BackendGap, CopyReview, FlowBranch, LogicType, ReviewLinks, ScenarioReview, ViewContract } from './plan-po-review.ts';
 /**
  * PO 篇幅（plan.json 的選填 `po`）：結構、檢查、後端文件快照。
  *
@@ -7,7 +8,7 @@
  * 代號前綴（正文不寫代號，只放在固定欄位，和 T／Q／R／# 相同）：
  *   S 畫面、M 資料模型、D 資料需求、B 規則、F 流程、L 邏輯、X 測試情境、G 階段、K 文案
  */
-import { planJsonPath } from './plan-files.ts';
+import { isPlanRelativeFile, planJsonPath } from './plan-files.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { ABS_PATH_RE, idsIn } from './lint-plan.ts';
 import type { ImageEntry } from './plan-images.ts';
@@ -48,6 +49,11 @@ export interface PoScreen {
   note?: string;
 }
 
+/** 使用範圍明確的來源補充。已對照的後端欄位仍登記在 backend.mappings。 */
+export type PoFieldSource =
+  | { kind: 'local'; works: string[]; evidence: { label: string; href: string } }
+  | { kind: 'candidate'; works: string[]; api: string };
+
 export interface PoField {
   /** 英文識別字 */
   code: string;
@@ -58,6 +64,7 @@ export interface PoField {
   missing?: string;
   screens: string[];
   note?: string;
+  sources?: PoFieldSource[];
 }
 
 export const CARDINALITIES = ['1:1', '1:n', 'n:1', 'n:n'] as const;
@@ -94,6 +101,8 @@ export const RULE_OWNERS = ['fe', 'be', 'both'] as const;
 export const OWNER_LABEL: Record<(typeof RULE_OWNERS)[number], string> = { fe: '前端負責', be: '後端負責', both: '前後端一起' };
 
 export interface PoRule {
+  use?: ReviewLinks;
+  illustrationTs?: string;
   id: string;
   /** 歸哪張工作卡實作；不填代表多張卡共用 */
   work?: string;
@@ -111,6 +120,10 @@ export type FlowActor = (typeof FLOW_ACTORS)[number];
 export const ACTOR_LABEL: Record<FlowActor, string> = { user: '使用者', fe: '前端', api: '後端 API', push: '推播' };
 
 export interface PoFlow {
+  use?: ReviewLinks;
+  branches?: FlowBranch[];
+  /** One-based index of the last shared step, explicitly authored. */
+  branchAfter?: number;
   id: string;
   work?: string;
   name: string;
@@ -119,6 +132,9 @@ export interface PoFlow {
 }
 
 export interface PoLogic {
+  use?: ReviewLinks;
+  illustrationTs?: string;
+  typeContract?: LogicType;
   id: string;
   work?: string;
   name: string;
@@ -135,6 +151,9 @@ export const NOTE_KINDS = ['special', 'diff', 'reuse', 'risk'] as const;
 export const NOTE_KIND_LABEL: Record<(typeof NOTE_KINDS)[number], string> = { special: '特殊處理', diff: '兩端差異', reuse: '沿用', risk: '風險' };
 
 export interface PoPortNote {
+  comparison?: string;
+  works?: string[];
+  evidence?: string;
   port: Port;
   kind: (typeof NOTE_KINDS)[number];
   text: string;
@@ -145,6 +164,7 @@ export const SCENARIO_KINDS = ['normal', 'empty', 'boundary', 'failure', 'long-t
 export const SCENARIO_KIND_LABEL: Record<(typeof SCENARIO_KINDS)[number], string> = { normal: '一般', empty: '沒有資料', boundary: '邊界', failure: '失敗', 'long-text': '長文字', 'big-number': '大數字', i18n: '多語系', realtime: '即時更新' };
 
 export interface PoScenario {
+  review?: ScenarioReview;
   id: string;
   name: string;
   kind: (typeof SCENARIO_KINDS)[number];
@@ -171,6 +191,7 @@ export const COPY_CHANGE_LABEL: Record<CopyChange, string> = { reuse: '沿用', 
 
 /** 文案與翻譯 key。文案寫預設語系的實際模板；插值寫 {value}，只檢查前後名稱一致。 */
 export interface PoCopy {
+  review?: Partial<Record<Port, CopyReview>>;
   id: string;
   work: string;
   screen: string;
@@ -208,11 +229,14 @@ export const GAP_KINDS = ['missing', 'extra', 'mismatch'] as const;
 export const GAP_KIND_LABEL: Record<(typeof GAP_KINDS)[number], string> = { missing: '後端缺少', extra: '後端多出', mismatch: '語意不同' };
 
 export interface PoBackend {
+  gapDetails?: BackendGap[];
   mappings: { field: string; api: string; path: string; note?: string; work?: string }[];
   gaps: { kind: (typeof GAP_KINDS)[number]; text: string; question?: string }[];
 }
 
 export interface PoSection {
+  presentationVersion?: 1;
+  viewContracts?: ViewContract[];
   development?: import('./plan-development.ts').Development;
   ports: Port[];
   premises: PoPremise[];
@@ -544,6 +568,21 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       text(`${p}.note`, f?.note, { optional: true });
       if (!Array.isArray(f?.screens) || !f.screens.length) err(p, '沒有畫面用到的欄位不放進模型');
       screenRefs(`${p}.screens`, f?.screens ?? []);
+      arr(`${p}.sources`, f?.sources, false).forEach((source, index) => {
+        const at = `${p}.sources[${index}]`;
+        oneOf(at + '.kind', source?.kind, ['local', 'candidate'] as const);
+        const scopes = arr(at + '.works', source?.works);
+        if (!scopes.length || new Set(scopes).size !== scopes.length) err(at + '.works', '須列至少一張工作卡，且不得重複');
+        scopes.forEach(id => workRef(at + '.works', id, false));
+        if (source?.kind === 'candidate') {
+          if (!apis.has(source.api)) err(at + '.api', `API ${source.api} 不存在`);
+        } else if (source?.kind === 'local') {
+          text(at + '.evidence.label', source.evidence?.label);
+          const href = source.evidence?.href;
+          const validWebLink = typeof href === 'string' && /^https?:\/\/[^\s/][^\s]*$/i.test(href);
+          if (!validWebLink && !isPlanRelativeFile(href)) err(at + '.evidence.href', '要填可開啟的程式證據連結');
+        }
+      });
     });
     (e?.relations ?? []).forEach((r, j) => {
       if (!entities.has(r?.to)) err(`${at}.relations[${j}]`, `關聯對象 ${r?.to} 不存在`);
@@ -593,6 +632,9 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     text(`${at}.name`, f?.name);
     const steps = arr(`${at}.steps`, f?.steps);
     if (!steps.length) err(`${at}.steps`, '流程至少一步');
+    if (f.branchAfter !== undefined && (!Number.isInteger(f.branchAfter) || f.branchAfter < 1 ||
+        f.branchAfter > steps.length || (f.branches?.length ?? 0) < 2))
+      err(`${at}.branchAfter`, '分支點須對應有效的共同步驟，且至少有兩個分支');
     steps.forEach((st, j) => {
       oneOf(`${at}.steps[${j}].from`, st?.from, FLOW_ACTORS);
       oneOf(`${at}.steps[${j}].to`, st?.to, FLOW_ACTORS);
@@ -604,7 +646,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       });
     });
     const failures = arr(`${at}.failures`, f?.failures);
-    if (!failures.length) err(at, '流程要寫失敗或刷新時怎麼處理，不能只有順利的路徑');
+    if (!failures.length && !f.branches?.length) err(at, '流程要寫失敗或刷新時怎麼處理，不能只有順利的路徑');
     failures.forEach((x, j) => {
       if (!Number.isInteger(x?.step) || x.step < 1 || x.step > steps.length) err(`${at}.failures[${j}].step`, `步驟 ${x?.step} 不存在`);
       text(`${at}.failures[${j}].what`, x?.what);
@@ -634,7 +676,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     }
   });
 
-  for (const p of ports) if (!portNotes.some((n) => n?.port === p)) err('po.portNotes', `${PORT_LABEL[p]} 沒有任何注意事項；沒有特殊處理也要寫一條說明`);
+  if (po.presentationVersion !== 1) for (const p of ports) if (!portNotes.some((n) => n?.port === p)) err('po.portNotes', `${PORT_LABEL[p]} 沒有任何注意事項；沒有特殊處理也要寫一條說明`);
   portNotes.forEach((n, i) => {
     const at = `po.portNotes[${i}]`;
     if (screensList.length > 1 && n?.screens?.length && screensList.every((sc) => n.screens!.includes(sc?.id))) warn(`${at}.screens`, '這條注意事項列了全部畫面；整頁通用的事項 screens 留空，才不會在每個畫面重複出現', 'note-all-screens', `${n.port}.${i + 1}`);
@@ -738,7 +780,11 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       text(`po.backend.gaps[${i}].question`, g?.question, { optional: true });
     });
     for (const e of entitiesList.filter((x) => x?.kind === 'entity'))
-      for (const f of allFields(e)) if (!(po.backend.mappings ?? []).some((m) => m?.field === `${e.id}.${f.code}`)) warn('po.backend.mappings', `${e.code}.${f.code}（${e.name}的${f.name}）還沒對到後端欄位`, 'backend-unmapped', `${e.id}.${f.code}`);
+      for (const f of allFields(e)) {
+        const hasLocalSource = Array.isArray(f.sources) && f.sources.some(source => source?.kind === 'local');
+        if (!hasLocalSource && !(po.backend.mappings ?? []).some(m => m?.field === `${e.id}.${f.code}`))
+          warn('po.backend.mappings', `${e.code}.${f.code}（${e.name}的${f.name}）還沒對到後端欄位`, 'backend-unmapped', `${e.id}.${f.code}`);
+      }
   }
 
   return { errors, warnings };

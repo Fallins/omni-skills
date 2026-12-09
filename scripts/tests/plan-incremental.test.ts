@@ -18,8 +18,10 @@ function reader() {
 test('work changes and retained behavior show the source parent first and inherit its gallery',()=>{
   const html=reader();
   for(const block of ['changes','keep']){
-    const start=html.indexOf('<div data-block="'+block+'">');
-    const s=html.slice(start).split('<div data-block=')[1].split('</ul></section></div></div>')[0];
+    const marker='data-block="'+block+'"';
+    const start=html.search(new RegExp('<(?:div|details)[^>]+ '+marker));
+    assert.ok(start>=0,block);
+    const s=html.slice(html.indexOf(marker,start)+marker.length).split(/data-block="[^"]+"/,1)[0];
     assert.ok(s.indexOf('日期區間')>=0 && s.indexOf('日期區間')<s.indexOf('顯示時間'),block);
     assert.equal((s.match(/src="img\/calendar.png"/g)??[]).length,1,block);
     assert.equal((s.slice(s.indexOf('顯示時間')).match(/設計未確認/g)??[]).length,0);

@@ -201,6 +201,16 @@ test('HTML：共用規格分組、API 彈窗與快照；快照內容不能跳出
   assert.ok(!print.includes('id="po-api-dlg"'), '列印版不放彈窗');
 });
 
+test('HTML：有說明的列舉值，名稱與說明鈕不分行；說明彈窗內文照常換行', () => {
+  const p = poPlan();
+  const status = p.po!.entities.find((e) => e.id === 'M3')!;
+  status.values![0].note = '當天已領取';
+  const html = renderHtml(p);
+  assert.match(html, /<code>signed<\/code> <span class="nowrap">已簽<button[^>]*data-ui="help"/);
+  assert.match(html, /<code>unsigned<\/code> 未簽/);
+  assert.match(html, /\.ui-dialog\.ui-help-dialog\{[^}]*white-space:normal/);
+});
+
 test('HTML：沒有 po、也沒有後端文件連結時，輸出不多任何 PO 樣式或彈窗', () => {
   const p = poPlan();
   const plain: Plan = { ...p, po: undefined, works: p.works.map(({ ports: _ports, ...w }) => w), apis: p.apis.map(({ spec: _spec, ...a }) => a) };

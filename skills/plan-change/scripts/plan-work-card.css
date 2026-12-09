@@ -8,7 +8,7 @@
 .work-card-v6 .gallery:not(.review-media) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); align-items:start; gap:var(--s3) }
 .work-card-v6 .gallery figcaption { grid-column:1/-1 }
 .work-card-v6 .shot img { max-width:100%; height:var(--thumb); object-fit:contain; object-position:top left }
-.work-card-v6 .card-source-group { margin-block:var(--s3); border:1px solid var(--line); border-radius:var(--s2); padding:var(--s3); min-width:0 }
+.work-card-v6 .card-source-group:not(.po-report-fold) { margin-block:var(--s3); border:1px solid var(--line); border-radius:var(--s2); padding:var(--s3); min-width:0 }
 .work-card-v6 .card-source-group[data-source-parent]:not([data-source-parent=""]) { margin-inline-start:0 }
 .work-card-v6 .card-source-group>h4 { margin:0 0 var(--s2) }
 .work-card-v6 .work-changes-table { margin:0 }
@@ -52,7 +52,7 @@
 .work-card-v6 :is([data-card-flow],[data-card-logic]) h5 { margin-block-start:0 }
 .work-card-v6 .work-section :is([data-block="changes"],[data-block="keep"]) { border:1px solid var(--line); border-radius:var(--s2); margin-block:var(--s3) }
 .work-card-v6 :is([data-block="changes"],[data-block="keep"])>h4 { background:var(--card-tint); margin:0; padding:var(--s2) var(--s3); border-bottom:1px solid var(--line) }
-.work-card-v6 .card-source-group { border:0; margin:0; padding:var(--s3) }
+.work-card-v6 .card-source-group:not(.po-report-fold) { border:0; margin:0; padding:var(--s3) }
 .work-card-v6 .card-source-group>h4 { background:var(--soft); padding:var(--s2); padding-inline-start:calc(var(--s2) + min(var(--source-depth,0),3) * var(--s3)); border:1px solid var(--line); margin:0; font-size:var(--card-body) }
 .work-card-v6 .work-changes-table td[data-change="target"] { background:var(--card-tint) }
 .work-card-v6 .work-changes-table { border:1px solid var(--line) }
@@ -68,3 +68,7 @@
 @media print {
   .page>h2:has(+.work-card-v6),.work-card-v6 { print-color-adjust:exact }
 }
+
+/* Work-card layout only. The disclosure icon, typography and focus remain shared. */
+.work-card-v6 .work-section:has(> .po-report-fold[data-report-fold="section"]){border-block-start:0;padding-block:0;margin-block:var(--s3)}
+.work-card-v6 .card-source-group.po-report-fold{padding:0;border-inline:0}

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { copyReferenceTitle, READER_LABELS, RULE_COLUMNS, UI_TOKENS } from './plan-ui.ts';
+import { copyReferenceTitle, workApiSummary, READER_LABELS, RULE_COLUMNS, UI_TOKENS } from './plan-ui.ts';
 
 export type UiIssue = { rule: string; page: string; selector: string; text: string };
 import {elements, contents, type Element} from './plan-html-tree.ts';
@@ -71,8 +71,9 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
       ids.set(n.attrs.id, list);
     }
   }
-  const canonical = nodes.find(n => has(n, 'data-canonical-source-order'))?.attrs['data-canonical-source-order'];
-  const sourceRanks = new Map(canonical?.split(' ').map((id, index) => [id, index]));
+  const canonical = nodes.filter(n => has(n, 'data-canonical-source-order'))
+    .flatMap(n => n.attrs['data-canonical-source-order'].split(' ').filter(Boolean));
+  const sourceRanks = new Map(canonical.map((id, index) => [id, index]));
   function fail(rule: string, n: Element, text: string, location?: string) {
     const page = closest(n, (p) => pages.has(p));
     issues.push({
@@ -208,11 +209,41 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
     if ((n.tag === 'figcaption' || cls(n, 'dev')) && /[\w.-]+\.(?:png|jpe?g|webp|gif)\b/i.test(own)) {
       fail('thumbnail-filename', n, own);
     }
+    const validScope = (el: Element) => el.tag==='details' && cls(el,'po-report-fold') &&
+      el.attrs['data-report-fold']==='rule-scope' && !!el.parent && has(el.parent,'data-card-rule-tree') &&
+      !!closest(el,p=>p.attrs['data-page']==='work');
+    const apiState = (el?: Element) => {
+      if (!el || el.tag !== 'details' || !cls(el,'work-api-fold') ||
+          !el.parent || !has(el.parent,'data-work-resources')) return undefined;
+      const proof = el.children.find(c=>cls(c,'ui-fold-body'))?.children.find(c=>
+        (cls(c,'work-pending') || cls(c,'work-absence')) && c.children.some(a=>a.tag==='a' && !!a.attrs.href));
+      return proof ? cls(proof,'work-pending') ? 'pending' : 'absent' : undefined;
+    };
     if (has(n,'data-source-order')) {
       const expected = n.attrs['data-source-order'].split(' ').filter(Boolean);
-      const groups = n.children.filter(g => has(g,'data-source-group'));
+      const isTree=has(n,'data-card-rule-tree') && !!closest(n, p=>p.attrs['data-page']==='work');
+      const groups: Element[]=[];
+      function visitGroups(container:Element, parent='') {
+        for(const g of container.children) {
+          if(isTree && container===n && validScope(g)) {
+            const body=g.children.find(c=>cls(c,'ui-fold-body'));
+            if(!body?.children.length || body.children.some(c=>!has(c,'data-source-group')) ||
+              has(g,'open')!==Boolean(options.print)) fail('source-group-order',g,'來源章節應包含根分組，且預設收合');
+            if(body) visitGroups(body);
+            continue;
+          }
+          if(!has(g,'data-source-group')) continue;
+          groups.push(g);
+          if (isTree) {
+            if(g.attrs['data-source-parent']!==parent) fail('source-group-order',g,'規則分組實際父層不符');
+            const children=g.children.find(c=>cls(c,'ui-fold-body'))?.children.find(c=>has(c,'data-card-rule-children'));
+            if(children)visitGroups(children,g.attrs['data-source-group']);
+          }
+        }
+      }
+      visitGroups(n);
       if (expected.join(' ') !== groups.map(g=>g.attrs['data-source-group']).join(' ')) fail('source-group-order',n,'分組順序與規格不同');
-      if (canonical) {
+      if (sourceRanks.size) {
         const ranks = groups.map(group => sourceRanks.get(group.attrs['data-source-group']) ?? -1);
         if (ranks.some((rank, i) => rank < 0 || (i > 0 && rank <= ranks[i-1])))
           fail('source-group-order', n, '分組與原文小標次序不同');
@@ -224,7 +255,7 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         const parentImages = inherited.get(parent) ?? new Set<string>();
         const images = new Set(parentImages);
         function visit(el: Element, gallery: boolean): void {
-          if (el !== g && (cls(el,'rule-row') || cls(el,'card-rule-line') || cls(el,'ui-panel'))) return;
+          if (el !== g && (cls(el,'rule-row') || cls(el,'card-rule-line') || cls(el,'ui-panel') || has(el,'data-card-rule-children'))) return;
           gallery ||= cls(el,'review-media');
           if (gallery && el.tag==='img') {
             if (parentImages.has(el.attrs.src)) fail('inherited-image',g,'子組重複顯示母組的圖片');
@@ -236,7 +267,9 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         inherited.set(g.attrs['data-source-group'], images);
       }
     }
-    if (has(n,'data-source-group') && !n.parent?.attrs['data-source-order']) fail('source-group-order',n,'分組缺少來源順序');
+    if (has(n,'data-source-group') && !n.parent?.attrs['data-source-order'] && !(n.parent && has(n.parent,'data-card-rule-children') &&
+      !!closest(n, p=>has(p,'data-card-rule-tree')) && !!closest(n, p=>p.attrs['data-page']==='work')) &&
+      !(n.parent && cls(n.parent,'ui-fold-body') && n.parent.parent && validScope(n.parent.parent))) fail('source-group-order',n,'分組缺少來源順序');
     if ((has(n,'data-review-group') || cls(n,'card-source-group')) && !has(n,'data-source-group'))
       fail('source-group-order',n,'缺少來源分組');
     if (cls(n,'card-rule-line') && closest(n, el => ['changes','keep'].includes(el.attrs['data-block'])) && !closest(n, el => has(el,'data-source-order')))
@@ -293,10 +326,12 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         const summary = fold.children.find(el => el.tag === 'summary');
         const body = fold.children.find(el => cls(el, 'ui-fold-body'));
         const rows = body?.children.find(el => el.tag === 'table')?.children.find(el => el.tag === 'tbody')?.children;
-        const absent = body?.children.some(el => cls(el, 'work-absence') &&
+        const absent = body?.children.some(el => (cls(el, 'work-absence') || (className === 'work-api-fold' && cls(el, 'work-pending'))) &&
           el.children.some(link => link.tag === 'a' && !!link.attrs.href));
+        const state = className === 'work-api-fold' ? apiState(fold) : undefined;
         const count = rows?.length ? rows.length : absent ? 0 : -1;
-        return count >= 0 && !!summary && contents(summary) === label + '（' + count + ' 筆）';
+        return count >= 0 && !!summary && contents(summary) === label +
+          (state ? workApiSummary(state) : '（' + count + ' 筆）');
       };
       const isReference = (el: Element) => cls(el, 'work-copy-fold') && cls(el, 'copy-reference');
       const primary = validFold(copy, READER_LABELS.workCopy, 'work-copy-fold');
@@ -332,12 +367,18 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         contents(parts[i]).startsWith((i ? READER_LABELS.target : READER_LABELS.now) + '：') &&
         contents(parts[i]).length > 3)) fail('change-line', n, '現在與改成各需一行');
     }
-    if (n.tag === 'summary' && !/（[^（）]*\d+[^（）]*）/.test(contents(n))) fail('fold-count', n, contents(n));
+    const resourceState = n.tag === 'summary' ? apiState(n.parent) : undefined;
+    if (n.tag === 'summary' && !(resourceState && contents(n)===READER_LABELS.workApi+workApiSummary(resourceState)) && !/（[^（）]*\d+[^（）]*）/.test(contents(n))) fail('fold-count', n, contents(n));
     if (n.tag === 'details') {
       const parent = closest(n.parent, (p) => p.tag === 'details');
       if (
         parent &&
-        !(cls(parent, 'rule-section') && (cls(n, 'review-more') || !!n.children.find((c) => has(c, 'data-rule-group'))))
+        !(cls(parent, 'rule-section') && (cls(n, 'review-more') || !!n.children.find((c) => has(c, 'data-rule-group')))) &&
+        !(!!closest(n,p=>p.attrs['data-page']==='work') && cls(parent,'po-report-fold') && cls(n,'po-report-fold') &&
+          (parent.attrs['data-report-fold']==='section' && ['design-nodes','flow-steps'].includes(n.attrs['data-report-fold']) ||
+          parent.attrs['data-report-fold']==='rule-bucket' && validScope(n) ||
+          (['rule-bucket','rule-group'].includes(parent.attrs['data-report-fold']) || validScope(parent)) &&
+            n.attrs['data-report-fold']==='rule-group'))
       )
         fail('fold-depth', n, contents(n.children[0] ?? n));
     }
@@ -349,7 +390,9 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
       kind &&
       block &&
       openBlocks[kind]?.includes(block) &&
-      closest(n, (p) => p.tag === 'details' || inDialog(p) || has(p, 'hidden'))
+      closest(n, (p) => p.tag === 'details' || inDialog(p) || has(p, 'hidden')) &&
+      !(kind==='work' && ((block==='design' && !!closest(n,p=>cls(p,'po-report-fold') && p.attrs['data-report-fold']==='design-nodes')) ||
+        (['changes','keep'].includes(block) && cls(n,'po-report-fold') && n.attrs['data-report-fold']==='rule-bucket')))
     )
       fail('required-open', n, block);
     if (cls(n, 'page') && !has(n, 'data-page')) fail('page-contract', n, '缺 data-page');
@@ -450,8 +493,20 @@ function inspectPages(width: number): BrowserIssue[] {
       if (!expected) continue;
       for (const e of page.querySelectorAll(selector)) {
         if (e.closest('dialog') || !e.getClientRects().length) continue;
-        if (parseFloat(getComputedStyle(e).fontSize) === expected) continue;
-        errors.push({rule:'reader-type',page:page.id,selector:'#'+page.id+' '+e.tagName,text:width+' px · '+selector+' 應使用 '+token});
+        const heading = e.getAttribute('data-report-heading');
+        const titleToken = selector === 'h2' && heading === 'model-title' ? '--po-report-model-title-size' :
+          selector === 'h2' && heading === 'copy-title' ? '--po-report-copy-title-size' : undefined;
+        let targetSize = expected;
+        if (titleToken) {
+          // Resolve responsive CSS in this element's context, as a browser does for the title.
+          const probe = document.createElement('span');
+          probe.style.fontSize = 'var(' + titleToken + ')';
+          e.append(probe);
+          targetSize = parseFloat(getComputedStyle(probe).fontSize);
+          probe.remove();
+        }
+        if (parseFloat(getComputedStyle(e).fontSize) === targetSize) continue;
+        errors.push({rule:'reader-type',page:page.id,selector:'#'+page.id+' '+e.tagName,text:width+' px · '+selector+' 應使用 '+(titleToken ?? token)});
         break;
       }
     }
@@ -778,13 +833,24 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
     const page = graphic.closest('.page')?.id;
     if (!page || visited.has(id)) continue;
     go(page);
-    if (!graphic.getBoundingClientRect().width) continue;
+    const closedDetails: HTMLDetailsElement[] = [];
+    for (let parent = graphic.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !parent.open) closedDetails.push(parent);
+    }
+    // A closed details can give an SVG a nonzero rect while preventing it from receiving focus.
+    closedDetails.forEach(detail => { detail.open = true; });
+    const restoreDetails = () => closedDetails.forEach(detail => { detail.open = false; });
+    if (!graphic.checkVisibility() || !graphic.getBoundingClientRect().width) { restoreDetails(); continue; }
     visited.add(id);
     const selector = '#' + page + ' svg [data-api="' + id + '"]';
     graphic.focus({preventScroll:true});
     graphic.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
     const modal=document.querySelector<HTMLDialogElement>('#po-api-dlg[open]');
-    if (!modal) {fail('api-graphic',selector,'圖上的 API 無法用鍵盤開啟',page);continue;}
+    if (!modal) {
+      fail('api-graphic',selector,'圖上的 API 無法用鍵盤開啟',page);
+      restoreDetails();
+      continue;
+    }
     for (const row of all<HTMLTableRowElement>('#po-api-body tr',modal)) {
       if (row.cells.length===2 && /^response$/i.test(row.cells[0].textContent?.trim() ?? ''))
         fail('api-response',selector,'Response 無法單獨收合',page);
@@ -799,6 +865,7 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
     await settle();
     if (document.activeElement!==graphic || !graphic.closest('.page.active'))
       fail('api-graphic',selector,'關閉後沒有返回原頁的圖形入口',page);
+    restoreDetails();
   }
   go('appendix-codes');
   const api=document.querySelector<HTMLElement>('.active [data-api]');

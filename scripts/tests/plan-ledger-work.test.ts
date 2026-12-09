@@ -86,15 +86,18 @@ function assertCard(card: string, plan: ReturnType<typeof poPlan>, originalsInCa
   const visible = firstView(card);
   const [work, shared] = plan.works;
   for (const text of [work.name, '★★★', work.summary, work.owner, work.start, '要等', '卡住的問題', work.acceptance[0], work.risk,
-    change, add, remove, preserve, shared.name, '設計稿', 'node-id=11-22']) assert.ok(visible.includes(text), '第一眼缺少 ' + text);
-  for (const id of [rules[0].id, rules[1].id, rules[3].id]) assert.ok(visible.includes('#rule-' + id));
-  for (const binding of work.designs!) assert.ok(visible.includes(new URL(binding.node).search), binding.screen + ' ' + binding.state);
+    shared.name]) assert.ok(visible.includes(text), '第一眼缺少 ' + text);
+  for (const text of [change, add, remove, preserve, '設計稿', 'node-id=11-22']) {
+    assert.ok(card.includes(text), '卡片正文缺少 ' + text);
+  }
+  for (const id of [rules[0].id, rules[1].id, rules[3].id]) assert.ok(card.includes('#rule-' + id));
+  for (const binding of work.designs!) assert.ok(card.includes(new URL(binding.node).search), binding.screen + ' ' + binding.state);
   for (const text of [evidence.repo, evidence.file, evidence.commit, evidence.symbol, inlinePseudo, referencedCode, 'DSM', '陰影']) {
     assert.ok(card.includes(text), '展開後缺少 ' + text);
     assert.ok(!visible.includes(text), '收合時已顯示 ' + text);
   }
   for (const [now,target] of [['提示各自顯示。',change],['沒有',add],['列表有舊圖示。',remove]]) {
-    const row = between(visible, 'data-change="now" data-label="現在">'+now, '</tr>');
+    const row = between(card, 'data-change="now" data-label="現在">'+now, '</tr>');
     assert.ok(row.includes('data-change="target" data-label="改成">'+target));
   }
   const changed = between(card, 'data-label="改成">'+change, '</tbody>');
@@ -106,15 +109,23 @@ function assertCard(card: string, plan: ReturnType<typeof poPlan>, originalsInCa
   assert.match(kept, /8–12/);
   assert.ok(card.includes('完整規則清單（5）'));
   if (originalsInCard) for (const text of originals) assert.ok(card.includes(text) && !visible.includes(text), text);
-  assert.ok(visible.includes('#po-F1') && card.includes('#po-K1'), '連到此卡負責的流程與文案');
-  assert.ok(visible.includes('文案與翻譯（1 筆）'));
+  assert.ok(card.includes('#po-F1') && card.includes('#po-K1'), '連到此卡負責的流程與文案');
+  assert.match(card, /文案與翻譯(?:<[^>]*>)*[\s]*（1 筆）/);
   assert.equal(visible.includes('#po-K1'), !card.includes('work-card-v6'), 'HTML 預設收合，Markdown 直接顯示');
   assert.equal(card.includes(plan.po!.flows[0].failures[0].handling), card.includes('work-card-v6'), 'HTML 就地列出本卡流程，Markdown 保留來源入口');
-  let depth = 0;
-  for (const tag of card.matchAll(/<\/?details\b[^>]*>/g)) {
-    depth += tag[0].startsWith('</') ? -1 : 1;
-    assert.ok(depth === 0 || depth === 1, '工作卡的摺疊不可巢狀');
+  const disclosures: string[] = [];
+  for (const [tag] of card.matchAll(/<\/?details\b[^>]*>/g)) {
+    if (tag.startsWith('</')) {
+      assert.ok(disclosures.pop(), '摺疊必須成對開合');
+    } else {
+      if (disclosures.length) {
+        const supported = /data-report-fold=/.test(tag) || disclosures.every(parent => /data-report-fold=/.test(parent));
+        assert.ok(supported, '只允許共用工作卡元件定義的摺疊層級');
+      }
+      disclosures.push(tag);
+    }
   }
+  assert.equal(disclosures.length, 0);
 }
 
 test('renderPlan publishes visible card responsibilities, changes, retained behaviour and state design, with adjacent evidence and pseudo controls', (t) => {
@@ -282,7 +293,8 @@ test('one complete-list disclosure includes the full outer group, descendant hea
     assert.ok(group.indexOf('週次條件16。') > group.indexOf('週次條件15。'));
   }
   for (const card of [htmlPage(html, 'T1'), between(md, '### T1 ', '### T2 '), single]) {
-    assert.equal(firstView(card).split(change).length - 1, 1, '涵蓋子規則的變更短句只列一次');
+    const body = card.replace(/<dialog\b[\s\S]*?<\/dialog>/g, '').replace(/<details><summary>週次摘要（調整 16）<\/summary>[\s\S]*?<\/details>/g, '');
+    assert.equal(body.split(change).length - 1, 1, '涵蓋子規則的變更結論在工作卡正文只列一次');
   }
 });
 

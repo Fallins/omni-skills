@@ -128,6 +128,10 @@ BUG 卡的「現象」寫可重現的步驟與實際結果；驗收第一條是�
 
 分不清 `part` 和 `finish` 時，問「這題沒回答，程式知道要怎麼寫嗎？」：不知道（例如缺值怎麼處理、資料怎麼接、四態怎麼判定）是 `part`；知道、只是還沒有真實資料或環境可以驗，是 `finish`。
 
+**結案紀錄**
+
+`settled.items[].closedQuestion` 保留原題代號。以 `text` 寫最終決議，`closedQuestionDetails` 可填 `title`、`ask`（原問題）、`works`、`rules`、`evidence`。同一代號只可出現在一筆結案紀錄，結案後從 `questions` 移除。只有代號與決議的舊資料仍可顯示。
+
 **依賴與可同時做要附依據**
 
 - 每條依賴的 `basis`、以及 `parallelWith` 不是空時的 `parallelBasis`，都要用「」逐字引用 `coverage.sources` 裡的原文，例如 `計畫寫「獨創先要 AI 清單」`。同一段裡隔開的前後片段可以用「前段…後段」接起來。腳本會到原始資料核對，找不到就擋下；不能只寫推論或改寫過的說法。來源沒寫的依賴不要自己加。
@@ -249,7 +253,9 @@ BUG 卡的「現象」寫可重現的步驟與實際結果；驗收第一條是�
 - 同目錄多版計畫可各自指定 `imageManifest`，例如 `"imageManifest": "revision-2/images.json"`。指定的清單要在檢查前存在。`image add` 可建立它，圖檔路徑仍以計畫根目錄為準。未設定時沿用 `images.json`。
 - 閱讀時優先取 `SpecRule.display`。每個片段是 `{text}` 或 `{link:{label,href?,doc?,heading?,status?}}`。頁名與章節供讀者辨識來源，已記錄的讀取失敗保存在 status。舊檔依序回讀 `displayText` 與 `text`。展示欄位可清理匯出時加上的宏 UUID、扁平錨點、狀態顏色／布林尾碼及問題追蹤嵌入。純嵌入條目可保留空的 `displayText`。重拆比對沿用 `id/text/hash/parent`，原始句子與既有結論可回查。
 - 母規則及其所有子孫確實有相同結論時，在母項填 `"covers": "children"`。任一子孫結論不同，就分開填寫。重複結論、遺漏、未知代號或母子重疊都會擋下。
-- 追到子規格時，在來源規則的結論加 `"references": [{"doc":"details.md","heading":"元件 › 提示","rules":["S2-0003"],"why":"切換月份時保留已選日期。"}]`，將檔名登記在 `coverage.linked`。文件索引必須顯示原節有連到這份檔案，目標標題也要存在。rules 至少要有一條同份文件、該節或子節的原句代號。why 用 60 字以內說明這些原句如何支持本條結論。找不到支持句時記待確認。
+- 追到子規格時，在來源規則的結論加 `"references": [{"doc":"details.md","heading":"元件 › 提示","rules":["S2-0003"],"why":"原句支持切換月份時保留已選日期。"}]`，將檔名登記在 `coverage.linked`。文件索引必須顯示原節有連到這份檔案，目標標題也要存在。
+- 「改成」先寫可驗收的行為。`rules` 選同版、同份文件且位於指定章節或子節，並直接支持該行為的原句 ID。`why` 用 60 字以內說明資料資格、排序或其他條件各由哪些原句支持。若結論包含推論，註明「由……推得」。找不到依據的行為記待確認。只有純導讀才用 `rules: []`。
+- 驗證會檢查文件、章節和 ID 的對應。HTML 與 Markdown 為每個已選 ID 提供自己的條目連結，附錄原文保留在附錄。來源支不支持實際行為仍須逐句審閱。
 
 </details>
 
@@ -378,6 +384,7 @@ JS
 
 - Markdown 在部署之後加「6. 共用規格」，ER 圖與時序圖改用表格。工作卡標明負責端；使用規則帳時，依該卡的規則與引用組成內容。
 - HTML 在工作卡之後加「共用規格」分組，每節一頁；資料模型畫 ER 圖，流程畫時序圖，API 編號可點開後端文件。
+- 知道流程在第幾個共同步驟後分流時，才填 `po.flows[].branchAfter`。從 1 起算，值必須指向已列的共同步驟，且至少有兩個明確分支。舊資料可省略，HTML、Markdown 與 SVG 仍保留各分支。
 - Jira 不能放 HTML：`poDiagrams(plan)` 把 ER 圖與每條流程的時序圖單獨輸出成 SVG（內含樣式與白底，名稱 `er`、`flow-F1`）。呼叫端轉成圖片後，把名稱對到圖片位置傳給 `diagrams` 參數，`renderMarkdown`、`renderWorkMarkdown`、`renderSharedMarkdown` 就會在表格前嵌圖；沒給就只有表格。
 - Jira 共用子任務用 `renderSharedMarkdown(plan, part)` 切：`plan` 開發計劃（不含工作卡，附前提與各端注意事項）、`acceptance` 內部驗收重點、`model` model／interface、`demo` Demo 議程、`questions` 確認管理。後三種以外的 PO 部分在沒有 `po` 時報錯。
 
@@ -477,3 +484,28 @@ PO 工作卡須填 `resourceReview.translations`（文案 ID 陣列，包含跨�
 ## 大型規劃書的圖片
 
 省略 imageMode 時維持原本的內嵌輸出。需要降低大型 HTML 檔案大小時，設定 imageMode 為 `local`，將已驗證的點陣圖與規劃書放在同一份交付目錄並保留相對路徑。轉交時攜帶整個目錄。規格原文保存在來源檔，畫面可用同文件的章節名稱顯示原始錨點。指定為色彩的六位數色碼依色彩呈現，API 引用仍需列在工作卡上。
+
+### 引用規格附錄
+
+新 PO Plan 按來源清單自動分流。舊案遷移時，透過版本預覽在候選版設定 `coverage.referenceAppendix: true`。只登記為 `coverage.linked` 的引用規則會移至「引用規格」附錄，保留條目編號，並從主規格的結構化來源引用連到對應條目。`references[].rules` 有多個 ID 時各自連到該條。只引用章節時填空陣列，使用章節入口。無效或對錯來源的 ID 會在查核時回報。條目與引用仍參與完整校驗。
+
+填寫 `po.development.status: "proposal"` 可展示仍待確認的開發計畫。里程碑、驗收情境與來源紀錄仍須通過開發計畫的結構與依據檢查。
+
+## 新版 PO 審閱與交付
+
+`po.presentationVersion: 1` 使用新版審閱頁，省略獨立的核心前提與驗收證據頁，將規劃前提保存在對應範圍、里程碑和工作卡。舊計畫省略此值可以使用原有格式。版型欄位都是結構化資料，以同版的 T、X、G、Q、K、規格 ID 及 API ID 引用。
+
+| 欄位 | 用途 |
+|---|---|
+| `questions[].review` | `blockedStep` 為實際卡住的步驟，`cases` 可標觸發、已知現象、疑問與示例，`contacts` 依聯繫順序列人與轉交條件，`rules`、`apis`、`evidence` 提供追溯。新版沒有可先做事項可省略 `canDoNow` 或填空字串。 |
+| `po.scenarios[].review` | `function`、`category`、`works`、`rules`、`evidence` 是功能篩選與來源。只有 `internal:true` 納入內部驗收；新增選案應填 `acceptance: {focus,reason,evidence}`。完整清單保留所有案例，拆項用 `derivedFrom`，補測提案使用 `proposal:true`。 |
+| `po.viewContracts` | 畫面區塊、欄位型別、JSON 示例、API 狀態、轉換、元件 props 與 D／L／F ID。用 `fields[].items` 與 `itemTypes` 明確描述陣列成員，逐一驗證示例。設計以相同畫面綁定查圖片清單。`missing` 表示無 API 可引用，`pending` 表示已知操作待核，`verified` 需要有可對照的來源版本。 |
+| `po.rules / flows / logic[].use` | `rules` 是精確規格列，`works` 為卡片 ID 及用途範圍，`sharedRules` 指已定義的 B。主責仍使用 `work`。流程 `branches` 表達條件分支。 |
+| `po.rules / logic[].illustrationTs` | TypeScript 示意，固定 renderer 轉義及高亮。邏輯原有 `code` 的中立偽碼限制照舊。型別來源及對應證據由 `typeContract` 記錄，API 直接值、前端推導及待確認分開。 |
+| `po.copy[].review[port]` | 在原計畫 key 之外保留現行、候選、判為不適用的 key，以及建議、PM 決策、用途、語系、依據和影響。新版有文案時，render 同時輸出 `<plan stem>-translation-review.csv`，每個 K × 適用端一列，附原計畫 SHA256。 |
+| `po.backend.gapDetails` | 功能、已知和等待事項、工作卡、API 操作、Q。暫定 API 仍引用同一操作。尚無操作時 `apis:[]`，需要正式 API 的卡片可用 `resourceReview.apis: {pending:true,reason,question}`。 |
+| `po.development.demos` | 共用場次 ID；新版全案恰有一筆 `pre-release` 對外場，涵蓋所有交付里程碑。額外場填 `interim` 及理由。日期、準備、X 議程與既有 PO 紀錄保存在場次。 |
+
+若同一筆資料放在獨立頁及開發計畫內嵌區，兩處呼叫同一正文 renderer，以顯示位置命名錨點。維持原有驗證版次，全案的產出及發布仍走正式入口。
+
+資料模型的「欄位來源」依工作卡分列。已核對的 API 欄位用 `po.backend.mappings` 的 `work`、`api` 與 `path`。同一資料模型的其他用法各自登記。候選端點在欄位的 `sources` 填 `{kind:"candidate",works:[...],api:"…"}`，未確認的欄位在對應卡的 `resourceReview.fieldQuestions` 連待確認題。已知由前端取得時，用 `{kind:"local",works:[...],evidence:{label:"…",href:"…"}}` 連到實際程式證據。舊資料有 `localInputs` 時可沿用其規格證據連結。資料模型表的來源不表示已完成串接或聯測。

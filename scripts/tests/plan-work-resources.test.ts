@@ -155,7 +155,7 @@ test('the card shows actual copy, per-port keys, method, path, used fields and v
   assert.ok(workResourceTables(plan, other).includes('href="guide.md"'));
   other.resourceReview!.apis = { source: 'guide.md', reason: '只調整外觀。', quote: '不呼叫 API。' };
   const none = workResourceTables(plan, other);
-  assert.match(none, /<summary>API（0 筆）<\/summary>/);
+  assert.match(none, /<summary>API（不適用）<\/summary>/);
   assert.deepEqual(uiCheck(none), []);
 });
 

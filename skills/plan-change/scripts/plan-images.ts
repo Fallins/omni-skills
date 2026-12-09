@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import type { Device, Figure, Plan, PlanIssue } from './plan-schema.ts';
-import { DEVICES, DEVICE_LABEL } from './plan-schema.ts';
+import { DEVICES, DEVICE_LABEL, resolveDesignNode } from './plan-schema.ts';
 
 import { loadManifest, manifestPath } from './plan-files.ts';
 export { loadManifest, MANIFEST_FILE } from './plan-files.ts';
@@ -137,4 +137,21 @@ export function figureVersionNote(figure: Figure, manifest: ImageEntry[]): strin
     .filter((e): e is ImageEntry => Boolean(e))
     .map((e) => `${DEVICE_LABEL[e.device]}：${ORIGIN_LABEL[e.origin]} ${e.version}`);
   return [...new Set(parts)].join('；');
+}
+
+/** 只採用這個群組的明確綁定。同一節點有不同匯出版本時，需要版本或檔案才能消除歧義。 */
+export function designImages(ref: string, images: readonly ImageEntry[]): ImageEntry[] {
+  const node = resolveDesignNode(ref, images);
+  if (!node) return [];
+  const alias = !/^https?:/i.test(ref);
+  const version = alias ? null : new URL(node.url).searchParams.get('version-id');
+  let matches = images.filter(image => {
+    const source = image.origin === 'figma' && image.source ? resolveDesignNode(image.source) : undefined;
+    if (source?.fileKey !== node.fileKey || source.nodeId !== node.nodeId) return false;
+    const savedVersion = new URL(source.url).searchParams.get('version-id') ?? image.version;
+    return !version || version === savedVersion;
+  });
+  if (alias) matches = matches.filter(image => image.file === ref || image.screen === ref || ('id' in image && image.id === ref));
+  const versions = new Set(matches.map(image => new URL(resolveDesignNode(image.source!)!.url).searchParams.get('version-id') ?? image.version));
+  return versions.size === 1 ? matches : [];
 }

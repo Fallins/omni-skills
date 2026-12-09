@@ -1,4 +1,7 @@
 /** HTML bodies passed to these components are rendered fragments. Labels, ids and attributes are plain text. */
+export const workApiSummary = (state: number | 'pending' | 'absent') =>
+  state === 'pending' ? '（契約待提供）' : state === 'absent' ? '（不適用）' : '（'+state+' 筆）';
+
 export const READER_LABELS = {
   status: {
     add: ['新增', '＋', '要動手', 'act'],
@@ -42,6 +45,45 @@ export const RULE_COLUMNS = {
 } as const;
 type Status = keyof typeof READER_LABELS.status;
 export const UI_TOKENS = {
+  'po-copy-ink': '#223545',
+  'po-copy-caption': '#4b6373',
+  'po-copy-label': '#526b7d',
+  'po-copy-head': '#eff4f8',
+  'po-copy-anchor': '#225e85',
+  'po-copy-status': '#fbf0d9',
+  'po-model-code-ink': '#f0f5fc',
+  'po-visual-ink': '#233549',
+  'po-visual-muted': '#4d677b',
+  'po-visual-line': '#d8e4ed',
+  'po-visual-model': '#eef5fd',
+  'po-visual-head': '#edf3f8',
+  'po-visual-component': '#edf7f1',
+  'po-visual-code': '#162a3e',
+  'po-visual-warn': '#fcf6eb',
+  'po-visual-code-label': '#dce9f5',
+  'po-visual-code-word': '#9fcdfb',
+  'po-visual-code-string': '#bbebd5',
+  'po-visual-code-comment': '#aabfd2',
+  'po-visual-shot': '#f3f7fa',
+  'po-visual-panel': '#f6f9fc',
+  'po-visual-section': '#385a76',
+  'po-visual-link-text': '#285887',
+  'po-visual-info': '#e6f0fa',
+  'po-visual-warn-badge': '#fbefda',
+  'po-visual-warn-ink': '#76551e',
+  'po-visual-warn-line': '#e6d0a9',
+  'po-visual-warn-stripe': '#b38647',
+  'po-visual-model-line': '#c8dcf0',
+  'po-visual-component-line': '#cfe1d7',
+  'po-visual-mono': '#214c72',
+  'po-visual-arrow': '#5079a1',
+  'po-visual-thead-ink': '#38596b',
+  'po-visual-row-line': '#e3ebf1',
+  'po-visual-hover': '#f8fbfe',
+  'po-visual-id': '#456b85',
+  'po-visual-key': '#214e72',
+  'po-report-model-title-size': 'clamp(26px,4vw,36px)',
+  'po-report-copy-title-size': 'clamp(26px,4vw,34px)',
   ink: '#1f2328',
   muted: '#5b636e',
   link: '#0b63c7',
@@ -105,7 +147,7 @@ button[data-ui="secondary"]::after{content:' ▸'}button[data-ui="secondary"][ar
 .ui-dialog header [data-ui="dialog-close"]{display:inline-flex;align-items:center;justify-content:center;flex:none;inline-size:var(--s8);block-size:var(--s8);margin-inline-start:auto;padding:0;border-radius:50%;background:var(--soft);font-size:var(--section);line-height:1}
 .ui-dialog header [data-ui="dialog-close"]:hover{color:var(--ink);background:var(--line)}
 .ui-dialog header [data-ui="dialog-close"]:focus-visible{outline:calc(var(--hairline)*2) solid var(--link);outline-offset:var(--s1)}
-.ui-dialog.ui-help-dialog{width:min(var(--help),calc(100vw - var(--s8)));text-align:left}
+.ui-dialog.ui-help-dialog{width:min(var(--help),calc(100vw - var(--s8)));text-align:left;white-space:normal}
 .ui-help-dialog .ui-help-body{font-size:var(--body);line-height:var(--leading);overflow-wrap:anywhere}
 .ui-help-dialog .ui-help-body p:first-child{margin-block-start:0}.ui-help-dialog .ui-help-body p:last-child{margin-block-end:0}
 .ui-dialog::backdrop{background:color-mix(in srgb,var(--ink) 25%,transparent)}
@@ -204,18 +246,20 @@ export function copyReferenceTitle(count: number, wholeWork = false): string {
   return label + '（' + count + ' 筆）';
 }
 
-export function foldGroup(title: string, body: string, open = false, props: Attrs = {}): string {
+export function foldGroup(title: string, body: string, open = false, props: Attrs = {},
+  options: { meta?: string; kicker?: string; compact?: boolean } = {}): string {
   return (
     '<details' +
     attrs(props) +
     (open ? ' open' : '') +
     '><summary>' +
+    (options.kicker ? '<span class="ui-fold-kicker">' + escapeUi(options.kicker) + '</span>' : '') +
     escapeUi(title) +
+    (options.meta ? '<span class="ui-fold-meta">' + escapeUi(options.meta) + '</span>' : '') +
     '</summary><div class="ui-fold-body">' +
     body +
-    '<div class="ui-end">' +
-    READER_LABELS.end +
-    '</div></div></details>'
+    (options.compact ? '' : '<div class="ui-end">' + READER_LABELS.end + '</div>') +
+    '</div></details>'
   );
 }
 export function groupHeader(title: string, stats: string, id: string, key: string, print: boolean, original = '', parentTitles: string[] = []): string {

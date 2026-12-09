@@ -47,3 +47,31 @@ test('named anchors and strong link wrappers are rendered without editing source
   renderMarkdown(plan,{rules});
   assert.deepEqual(rules,prior);
 });
+
+test('linked source rows appear only in the appendix while main rules can link to them', () => {
+  const plan = poPlan();
+  const reference = { doc: 'linked.md', heading: '既有導航', rules: ['S2-0001'], why: '沿用' };
+  plan.coverage = { sources: ['main.md'], linked: ['linked.md'], referenceAppendix: true };
+  plan.ledger = [
+    { rule: 'S1-0001', status: 'info', note: '入口說明', references: [reference] },
+    { rule: 'S2-0001', status: 'info', note: '沿用既有導航' },
+  ];
+  const rules: SpecRule[] = [
+    { id: 'S1-0001', doc: 'main.md', heading: '首頁入口', text: '入口正文', hash: 'a'.repeat(12),
+      display: [{ link: { label: '既有導航', doc: reference.doc, heading: reference.heading, href: 'https://example.com/#nav' } }] },
+    { id: 'S2-0001', doc: reference.doc, heading: reference.heading, text: '唯讀附錄原句', hash: 'b'.repeat(12) },
+  ];
+  const html = renderHtml(plan, { rules });
+  const main = html.split('id="spec-map"')[1].split('</section>')[0];
+  assert.match(main, /id="rule-S1-0001"/);
+  assert.match(main, /href="#rule-S2-0001"/);
+  assert.doesNotMatch(main, /唯讀附錄原句|id="rule-S2-0001"/);
+  assert.equal(html.match(/id="rule-S2-0001"/g)?.length, 1);
+  assert.match(html.split('id="appendix-references"')[1], /id="rule-S2-0001"/);
+
+  const markdown = renderMarkdown(plan, { rules });
+  const spec = markdown.slice(markdown.indexOf('## 規格對照'), markdown.indexOf('id="appendix-references"'));
+  assert.match(spec, /href="#rule-S2-0001"/);
+  assert.doesNotMatch(spec, /唯讀附錄原句/);
+  assert.match(markdown.split('id="appendix-references"')[1], /id="rule-S2-0001"/);
+});

@@ -1,3 +1,10 @@
+import { workTable } from './plan-ui.ts';
+import { reportHeading, reportReference, reportTable, reportStatus, reportFold } from './plan-report-ui.ts';
+import type { ImageEntry } from './plan-images.ts';
+import type { ModelMedia } from './plan-po-review-render.ts';
+import { demoSessionsHtml, demoSessionsMarkdown } from './plan-development-render.ts';
+import { reviewVersion, scenarioWorks, usesWork, workCardPresentation } from './plan-po-review.ts';
+import { copyAuditHtml, copyAuditMarkdown, flowBranchesMarkdown, gapHtml, gapMarkdown, logicTypeHtml, logicTypeMarkdown, mdTsIllustration, modelHtml, modelMarkdown, reviewUseHtml, reviewUseMarkdown, scenarioHtml, scenarioMarkdown, stageScenarioAnchors, tsIllustration } from './plan-po-review-render.ts';
 import { copyRows, workCopies } from './plan-copy-render.ts';
 import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, helpButton, secondaryAction, copyReferenceTitle, foldGroup, tokenCss, link } from './plan-ui.ts';
 /**
@@ -67,19 +74,19 @@ function mdField(plan: Plan, ref: string): string {
   return e && f ? `\`${e.code}.${f.code}\`（${e.name}的${f.name}）` : `\`${ref}\``;
 }
 
-function mdRule(plan: Plan, r: PoRule, h = '####'): string[] {
-  const out = [`${h} ${r.title}（${OWNER_LABEL[r.owner]}）`, '', r.statement, ''];
+function mdRule(plan: Plan, r: PoRule, h = '####', prefix='po-'): string[] {
+  const out = [...(reviewVersion(plan) ? [`<a id="${prefix}${r.id}"></a>`, ''] : []), `${h} ${reviewVersion(plan) ? r.id + ' ' : ''}${r.title}（${OWNER_LABEL[r.owner]}）`, '', ...reviewUseMarkdown(r.use), r.statement, '', ...mdTsIllustration(r.illustrationTs)];
   if (r.decision) out.push(...mdTable(r.decision.columns, r.decision.rows));
   out.push('**例子**', '', ...mdTable(['情況', '畫面應該'], r.examples.map((x) => [x.given, x.expect])));
   if (r.basis.length) out.push(`依據欄位：${r.basis.map((b) => mdField(plan, b)).join('、')}`, '');
   return out;
 }
 
-function mdFlow(plan: Plan, f: PoFlow, h = '####'): string[] {
+function mdFlow(plan: Plan, f: PoFlow, h = '####', prefix='po-'): string[] {
   const apiName = (id: string) => plan.apis.find((a) => a.id === id)?.name ?? id;
   return [
-    `${h} ${f.name}`,
-    '',
+    ...(reviewVersion(plan) ? [`<a id="${prefix}${f.id}"></a>`, ''] : []), `${h} ${reviewVersion(plan) ? f.id + ' ' : ''}${f.name}`,
+    '', ...reviewUseMarkdown(f.use), ...(f.branchAfter !== undefined ? ['- 分支點：共同步驟第 ' + f.branchAfter + ' 步之後', ''] : []), ...flowBranchesMarkdown(f.branches),
     ...mdDiagram(`flow-${f.id}`, `${f.name}時序圖`),
     ...mdTable(['步驟', '從', '到', '內容', 'API'], f.steps.map((s, i) => [String(i + 1), ACTOR_LABEL[s.from], ACTOR_LABEL[s.to], s.text, (s.apis ?? []).map((a) => `${a} ${apiName(a)}`).join('、') || '—'])),
     '**失敗或刷新**',
@@ -88,10 +95,10 @@ function mdFlow(plan: Plan, f: PoFlow, h = '####'): string[] {
   ];
 }
 
-function mdLogic(plan: Plan, l: PoLogic, h = '####'): string[] {
+function mdLogic(plan: Plan, l: PoLogic, h = '####', prefix='po-'): string[] {
   return [
-    `${h} ${l.name}`,
-    '',
+    ...(reviewVersion(plan) ? [`<a id="${prefix}${l.id}"></a>`, ''] : []), `${h} ${reviewVersion(plan) ? l.id + ' ' : ''}${l.name}`,
+    '', ...reviewUseMarkdown(l.use), ...logicTypeMarkdown(l.typeContract, l.illustrationTs),
     l.purpose,
     '',
     `- 輸入：${l.inputs.map((b) => mdField(plan, b)).join('、') || '—'}`,
@@ -140,7 +147,41 @@ function mdPortNotes(plan: Plan): string[] {
   ];
 }
 
-function mdModel(plan: Plan): string[] {
+type ModelFieldSource = { works: string[]; questions?: string[] } & (
+  | { kind: 'mapped'; api: string; path: string }
+  | { kind: 'local'; evidence: { label: string; href: string } }
+  | { kind: 'candidate'; api: string }
+  | { kind: 'pending' }
+);
+
+function hasFieldSources(plan: Plan): boolean {
+  const po = plan.po!;
+  return Boolean(reviewVersion(plan) || po.backend || po.entities.some(e => allFields(e).some(f => f.sources?.length)) ||
+    plan.works.some(w => w.resourceReview?.localInputs || w.resourceReview?.fieldQuestions));
+}
+
+function fieldSources(plan: Plan, field: PoField, ref: string): ModelFieldSource[] {
+  const rows: ModelFieldSource[] = (plan.po!.backend?.mappings ?? []).filter(m => m.field === ref)
+    .map(m => ({ kind: 'mapped', api: m.api, path: m.path, works: m.work ? [m.work] : [] }));
+  for (const source of field.sources ?? []) {
+    const questions = source.kind === 'candidate' ? [...new Set(plan.works.flatMap(w => {
+      const q = w.resourceReview?.fieldQuestions?.[ref];
+      return q && source.works.includes(w.id) ? [q] : [];
+    }))] : undefined;
+    rows.push({ ...source, questions });
+  }
+  const scoped = new Set(rows.flatMap(row => row.works));
+  for (const work of plan.works) {
+    if (scoped.has(work.id)) continue;
+    const localRule = work.resourceReview?.localInputs?.[ref];
+    const pending = work.resourceReview?.fieldQuestions?.[ref];
+    if (localRule) rows.push({ kind: 'local', works: [work.id], evidence: { label: '前端既有資料', href: '#rule-' + localRule } });
+    else if (pending) rows.push({ kind: 'pending', works: [work.id], questions: [pending] });
+  }
+  return rows.length ? rows : [{ kind: 'pending', works: [] }];
+}
+
+function mdModel(plan: Plan, planHref: string): string[] {
   const { po, byId, screenName, typeText } = lookup(plan);
   const out = ['### 資料模型', '', ...(diagramSrc.er ? mdDiagram('er', '資料模型關聯圖') : ['ER 圖只在 HTML 版；這裡用關係表和欄位表。', ''])];
   const rel = po.entities.flatMap((e) => (e.relations ?? []).map((r) => {
@@ -149,22 +190,36 @@ function mdModel(plan: Plan): string[] {
     return [`${word(a)} \`${e.code}\`（${e.name}）`, `${word(b)} \`${byId.get(r.to)?.code ?? r.to}\`（${byId.get(r.to)?.name ?? ''}）`, r.label];
   }));
   if (rel.length) out.push('**關係一覽**', '', ...mdTable(['從', '對應', '說明'], rel));
-  const mapOf = (ref: string) => (po.backend?.mappings ?? []).filter((m) => m.field === ref).map((m) => `${m.api} \`${m.path}\``).join('<br>');
+  const showSources = hasFieldSources(plan);
+  const sourcesOf = (field: PoField, ref: string) => fieldSources(plan, field, ref).map(row => {
+    const scope = row.works.map(id => `[${id} ${workNameForMap(plan,id)}](${planHref}#${id})`).join('、');
+    const questions = (row.questions ?? []).map(id => `[${id}](${planHref}#${id})`).join('、');
+    const api = (id: string) => `[API ${id}](${planHref}#api-${id.slice(1)})`;
+    const evidence = row.kind === 'mapped' ? `已確認來源 · ${api(row.api)} \`${row.path}\`` :
+      row.kind === 'candidate' ? `候選來源 · ${api(row.api)} · 待確認` :
+      row.kind === 'local' ? `[${row.evidence.label}](${row.evidence.href.startsWith('#') ? planHref + row.evidence.href : row.evidence.href})` :
+      '待確認';
+    return [scope, evidence, questions].filter(Boolean).join(' · ');
+  }).join('<br>');
   const fieldRow = (e: PoEntity, f: PoField, prefix = '') => [
     `${prefix}\`${f.code}\`（${f.name}）${f.note ? `<br>${f.note}` : ''}`,
     `\`${typeText(f.type)}\``,
     f.required ? '必填' : '選填',
     f.missing ?? '—',
     f.screens.map(screenName).join('、'),
-    ...(po.backend ? [mapOf(`${e.id}.${f.code}`) || '未對照'] : []),
+    ...(showSources ? [sourcesOf(f, `${e.id}.${f.code}`)] : []),
   ];
   for (const e of po.entities.filter((x) => x.kind === 'entity')) {
     const rows = [...(e.fields ?? []).map((f) => fieldRow(e, f)), ...(e.variants ?? []).flatMap((v) => v.fields.map((f) => fieldRow(e, f, `（只有 ${v.when} 時）`)))];
-    out.push(`#### \`${e.code}\` ${e.name}`, '', e.description, '', ...mdTable(['欄位', '型別', '必填', '缺值處理', '用在', ...(po.backend ? ['後端來源'] : [])], rows));
+    out.push(`#### \`${e.code}\` ${e.name}`, '', e.description, '', ...mdTable(['欄位', '型別', '必填', '缺值處理', '用在', ...(showSources ? ['欄位來源'] : [])], rows));
   }
   const enums = po.entities.filter((x) => x.kind === 'enum');
   if (enums.length) out.push('#### 列舉', '', ...mdTable(['列舉', '可以是'], enums.map((e) => [`\`${e.code}\`（${e.name}）`, (e.values ?? []).map((v) => `\`${v.code}\` ${v.name}${v.note ? `（${v.note}）` : ''}`).join('<br>')])));
   return out;
+}
+
+export function poModelMarkdown(plan: Plan, prefix: string, manifest: readonly ImageEntry[] = [], planHref = 'plan.html'): string[] {
+  return [...modelMarkdown(plan, prefix, manifest), ...mdModel(plan, planHref)];
 }
 
 function mdData(plan: Plan): string[] {
@@ -199,6 +254,7 @@ function mdBackend(plan: Plan): string[] {
   return [
     '### 後端對照',
     '',
+    ...gapMarkdown(plan),
     ...mdTable(['模型欄位', 'API', '後端欄位'], po.backend.mappings.map((m) => [mdField(plan, m.field) + (m.work ? '（'+workNameForMap(plan,m.work)+'）' : ''), m.api, `\`${m.path}\``])),
     ...(po.backend.gaps.length ? ['**對不上的地方**', '', ...po.backend.gaps.map((g) => `- ${GAP_KIND_LABEL[g.kind]}：${g.text}${g.question ? `（要問：${g.question}）` : ''}`), ''] : []),
   ];
@@ -206,6 +262,7 @@ function mdBackend(plan: Plan): string[] {
 
 function mdScenarios(plan: Plan): string[] {
   const { po, screenName } = lookup(plan);
+  const stageTargets = po.development ? [...stageScenarioAnchors(plan)] : [];
   const stagesOf = (id: string) => po.stages.filter((g) => g.scenarios.includes(id)).map((g) => g.name).join('、') || '還沒排';
   const missing = SCENARIO_KINDS.filter((k) => !po.scenarios.some((x) => x.kind === k));
   return [
@@ -214,7 +271,9 @@ function mdScenarios(plan: Plan): string[] {
     '兩端用同一份假資料自測，Demo 也照它走。',
     '',
     ...(missing.length ? [`還沒有的情境類別：${missing.map((k) => SCENARIO_KIND_LABEL[k]).join('、')}`, ''] : []),
-    ...mdTable(['#', '情境', '準備的資料', '預期看到', '在哪些畫面驗', '哪個階段跑'], po.scenarios.map((x, i) => [String(i + 1), `${x.name}（${SCENARIO_KIND_LABEL[x.kind]}）`, x.data, x.expect, x.screens.map(screenName).join('、'), stagesOf(x.id)])),
+    ...mdTable(['#', '情境', '準備的資料', '預期看到', '在哪些畫面驗', '哪個階段跑'], po.scenarios.map((x, i) => [String(i + 1),
+      stageTargets.filter(([, scenario]) => scenario === x.id).map(([id]) => `<a id="${esc(id)}"></a>`).join('') +
+      `${x.name}（${SCENARIO_KIND_LABEL[x.kind]}）`, x.data, x.expect, x.screens.map(screenName).join('、'), stagesOf(x.id)])),
   ];
 }
 
@@ -269,14 +328,16 @@ function mdOwned(plan: Plan, work: string | undefined, level = 3): string[] {
   const po = plan.po as PoSection;
   const g = '#'.repeat(level);
   const h = '#'.repeat(level + 1);
-  const rules = po.rules.filter((x) => x.work === work);
-  const flows = po.flows.filter((x) => x.work === work);
-  const logic = po.logic.filter((x) => x.work === work);
+  const applies = (x: typeof po.rules[number] | typeof po.flows[number] | typeof po.logic[number]) =>
+    work ? usesWork(x, work) : reviewVersion(plan) || x.work === undefined;
+  const rules = po.rules.filter(applies);
+  const flows = po.flows.filter(applies);
+  const logic = po.logic.filter(applies);
   const title = work ? '' : '多張卡共用的';
   return [
-    ...(rules.length ? [`${g} ${title}規則與負責端`, '', ...rules.flatMap((r) => mdRule(plan, r, h))] : []),
-    ...(flows.length ? [`${g} ${title}關鍵流程`, '', ...flows.flatMap((f) => mdFlow(plan, f, h))] : []),
-    ...(logic.length ? [`${g} ${title}邏輯`, '', ...logic.flatMap((l) => mdLogic(plan, l, h))] : []),
+    ...(rules.length ? [`${g} ${title}規則與負責端`, '', ...rules.flatMap((r) => mdRule(plan, r, h, work ? work + '-' : 'po-'))] : []),
+    ...(flows.length ? [`${g} ${title}關鍵流程`, '', ...flows.flatMap((f) => mdFlow(plan, f, h, work ? work + '-' : 'po-'))] : []),
+    ...(logic.length ? [`${g} ${title}邏輯`, '', ...logic.flatMap((l) => mdLogic(plan, l, h, work ? work + '-' : 'po-'))] : []),
   ];
 }
 
@@ -289,26 +350,24 @@ let diagramSrc: DiagramSrc = {};
 const mdDiagram = (name: string, alt: string) => (diagramSrc[name] ? [`![${alt}](${diagramSrc[name]})`, ''] : []);
 
 /** 完整 Markdown 裡的 PO 篇幅（## 共用規格） */
-export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {}, resourceWarnings?: PlanIssue[]): string[] {
+export function poMarkdown(plan: Plan, heading: string, diagrams: DiagramSrc = {}, resourceWarnings?: PlanIssue[], copyCsv?: string, manifest?: readonly ImageEntry[], planHref = 'plan.html'): string[] {
   if (!plan.po) return [];
   diagramSrc = diagrams;
   return [
     `## ${heading}`,
     '',
-    ...mdPremise(plan),
-    ...mdModel(plan),
-    ...mdData(plan),
+    ...(reviewVersion(plan) ? ['<a id="po-model"></a>', '', '### 資料模型與介面', '', ...poModelMarkdown(plan, 'po-', manifest, planHref)] : [...mdPremise(plan), ...mdModel(plan, planHref), ...mdData(plan)]),
     ...mdOwned(plan, undefined),
-    ...plan.works.flatMap((w) => {
+    ...(!reviewVersion(plan) ? plan.works : []).flatMap((w) => {
       const owned = mdOwned(plan, w.id, 4);
       return owned.length ? [`### ${w.name}的規格`, '', ...owned] : [];
     }),
-    ...mdPortNotes(plan),
-    ...mdCopy(plan, undefined, 3, resourceWarnings),
-    ...mdScenarios(plan),
-    ...mdStages(plan),
-    ...mdDemo(plan),
+    ...(crossPortNotes(plan).length ? mdPortNotes(plan) : []),
+    ...(reviewVersion(plan) ? copyAuditMarkdown(plan, copyCsv) : mdCopy(plan, undefined, 3, resourceWarnings)),
+    ...(reviewVersion(plan) ? ['<a id="po-scenarios"></a>', '', '### 測試情境', '', ...scenarioMarkdown(plan, 'all', 'po-'), ...(!plan.po.development ? ['<a id="review-acceptance"></a>', '', '### 內部驗收重點', '', ...scenarioMarkdown(plan,'internal','review-')] : [])] : [...mdScenarios(plan), ...mdStages(plan)]),
+    ...(reviewVersion(plan) && plan.po.development ? [] : mdDemo(plan)),
     ...mdBackend(plan),
+    ...(reviewVersion(plan) ? mdJiraSubtasks(plan) : []),
   ];
 }
 
@@ -341,16 +400,18 @@ export function poWorkMarkdown(plan: Plan, w: Work, diagrams: DiagramSrc = {}): 
   const notes = x.notes.length
     ? ['#### 各端注意事項', '', ...mdTable(['端', '分類', '畫面', '內容'], x.notes.map((n) => [PORT_LABEL[n.port], NOTE_KIND_LABEL[n.kind], n.screens?.length ? n.screens.map(screenName).join('、') : '整頁通用', n.text]))]
     : [];
-  const cases = x.scenarios.length ? ['#### 測試情境', '', ...mdTable(['情境', '類別', '準備的資料', '預期看到'], x.scenarios.map((c) => [c.name, SCENARIO_KIND_LABEL[c.kind], c.data, c.expect]))] : [];
+  const workCases = reviewVersion(plan) ? plan.po!.scenarios.filter(c => scenarioWorks(plan,c.id).includes(w.id)) : x.scenarios;
+  const cases = workCases.length ? ['#### 測試情境', '', ...mdTable(['情境', '類別', '準備的資料', '預期看到'], workCases.map((c) => [reviewVersion(plan) ? `[${c.id} ${c.name}](#po-${c.id})` : c.name, SCENARIO_KIND_LABEL[c.kind], c.data, c.expect]))] : [];
   return [...out, ...mdOwned(plan, w.id, 4), ...(w.resourceReview ? [] : mdCopy(plan, w.id, 4)), ...data, ...notes, ...cases];
 }
 
 /** PO 篇幅切出來的共用子任務（acceptance、model、demo） */
-export function poPartMarkdown(plan: Plan, part: Exclude<SharedPart, 'plan' | 'questions'>, diagrams: DiagramSrc = {}): string[] {
+export function poPartMarkdown(plan: Plan, part: Exclude<SharedPart, 'plan' | 'questions'>, diagrams: DiagramSrc = {}, manifest?: readonly ImageEntry[], planHref = 'plan.html'): string[] {
   if (!plan.po) throw new Error(`Shared part "${part}" needs plan.po`);
   diagramSrc = diagrams;
-  if (part === 'acceptance') return ['## 內部驗收重點', '', ...mdScenarios(plan), ...mdStages(plan)];
-  if (part === 'model') return ['## model／interface', '', ...mdModel(plan), ...mdData(plan), ...mdApis(plan), ...mdBackend(plan), ...mdOwned(plan, undefined)];
+  if (part === 'acceptance') return ['## 內部驗收重點', '', ...(reviewVersion(plan) ? scenarioMarkdown(plan, 'internal', 'review-') : [...mdScenarios(plan), ...mdStages(plan)])];
+  if (part === 'model') return ['## model／interface', '', ...(reviewVersion(plan) ? poModelMarkdown(plan, 'po-', manifest, planHref) : [...mdModel(plan, planHref), ...mdData(plan)]), ...mdApis(plan), ...mdBackend(plan), ...mdOwned(plan, undefined)];
+  if (reviewVersion(plan) && plan.po.development) return demoSessionsMarkdown(plan);
   if (!plan.po.demo) throw new Error('Shared part "demo" needs plan.po.demo');
   return ['## Demo 議程與會議紀錄', '', ...mdDemo(plan)];
 }
@@ -412,7 +473,7 @@ export function poDiagrams(plan: Plan): PoDiagram[] {
   };
   const out: PoDiagram[] = [];
   if (po.entities.some((e) => e.kind === 'entity')) out.push(standalone('er', '資料模型關聯圖', erSvg(po, apiSourcesOf(plan))));
-  for (const f of po.flows) out.push(standalone(`flow-${f.id}`, `${f.name}時序圖`, seqSvg(f, apiName)));
+  for (const f of po.flows) out.push(standalone(`flow-${f.id}`, `${f.name}時序圖`, branchedFlowSvg(f, apiName)));
   return out;
 }
 
@@ -478,7 +539,11 @@ export function erSvg(po: PoSection, apiSources: Map<string, Api[]>): string {
     if (src.length) {
       ty += 4;
       for (const a of src) {
-        g.push(`<text class="src" data-api="${esc(a.id)}" x="${x + 12}" y="${ty + 14}">來源 ${esc(a.id)} ${esc(a.name)} ↗</text>`);
+        const mappings = (po.backend?.mappings ?? []).filter(m => m.api === a.id && m.field.startsWith(e.id + '.'));
+        const scoped = mappings.length > 0 && mappings.every(m => m.work);
+        const works = scoped ? [...new Set(mappings.map(m => m.work))].join('、') : '';
+        const label = scoped ? `欄位對照 ${a.id} · ${works}` : `來源 ${a.id} ${a.name}`;
+        g.push(`<text class="src" data-api="${esc(a.id)}" x="${x + 12}" y="${ty + 14}"><title>${esc(a.name)}</title>${esc(label)} ↗</text>`);
         ty += SRC;
       }
       ty += 2;
@@ -580,6 +645,80 @@ export function seqSvg(f: PoFlow, apiName: (id: string) => string, location = 'f
   return `<svg class="po-seq" viewBox="0 0 ${w} ${h}" style="width:${w}px;min-width:${w}px;height:auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(f.name)}時序圖"><defs><marker id="${marker}" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--muted)"/></marker></defs>${parts.join('')}</svg>`;
 }
 
+function splitPoint(f: PoFlow): number | null {
+  return Number.isInteger(f.branchAfter) && f.branchAfter! >= 1 && f.branchAfter! <= f.steps.length &&
+    (f.branches?.length ?? 0) > 1 ? f.branchAfter! : null;
+}
+function wrapFlowText(text:string, limit:number): string[] {
+  const lines=[''];
+  let width=0;
+  for(const c of text) {
+    const n=c.charCodeAt(0)<=127?1:2;
+    if(c==='\n'||width+n>limit){lines.push('');width=0;}
+    if(c!=='\n'){lines[lines.length-1]+=c;width+=n;}
+  }
+  return lines;
+}
+/** Attachment uses the same flow/branch data, without requiring browser HTML or foreignObject. */
+function branchedFlowSvg(f:PoFlow,apiName:(id:string)=>string): string {
+  const branches=f.branches??[];
+  if(!branches.length) return seqSvg(f,apiName);
+  const point=splitPoint(f);
+  const main=seqSvg({...f,steps:f.steps.slice(0,point??f.steps.length)},apiName);
+  const match=/viewBox="0 0 (\d+) (\d+)"/.exec(main)!;
+  const [baseW,baseH]=[Number(match[1]),Number(match[2])];
+  const W=Math.max(860,baseW+28);
+  const pad=16,gap=12,cardW=(W-pad*2-gap)/2;
+  const blocks=branches.map((b,i)=>{
+    const lines=[...wrapFlowText((i+1)+'. '+b.label,Math.floor((cardW-28)/7)),
+      ...wrapFlowText('條件：'+b.when,Math.floor((cardW-28)/7)),
+      ...b.steps.flatMap((st,j)=>wrapFlowText((j+1)+'. '+ACTOR_LABEL[st.from]+' → '+ACTOR_LABEL[st.to]+'：'+st.text+
+        (st.apis?.length?' · '+st.apis.join('、'):''),Math.floor((cardW-28)/7)))];
+    return {lines,height:28+lines.length*21};
+  });
+  const text=(lines:string[],x:number,y:number)=>lines.map((line,i)=>'<text x="'+x+'" y="'+(y+i*21)+'" font-size="14" fill="var(--ink)">'+esc(line)+'</text>').join('');
+  let y=baseH+67;
+  const cards:string[]=[];
+  for(let i=0;i<blocks.length;i+=2){
+    const row=blocks.slice(i,i+2),h=Math.max(...row.map(b=>b.height));
+    cards.push(...row.map((b,j)=>{
+      const x=pad+j*(cardW+gap);
+      return '<rect x="'+x+'" y="'+y+'" width="'+cardW+'" height="'+h+'" rx="7" fill="var(--soft)" stroke="var(--line)"/>'+
+        '<line x1="'+(x+8)+'" x2="'+(x+cardW-8)+'" y1="'+(y+1)+'" y2="'+(y+1)+'" stroke="'+(j?'var(--act)':'var(--link)')+'" stroke-width="3"/>'+
+        text(b.lines,x+14,y+23);
+    }));
+    y+=h+gap;
+  }
+  const tail=point!==null?f.steps.slice(point):[];
+  const extra=tail.length ? ['原流程補充與限制',...tail.flatMap(st=>wrapFlowText(ACTOR_LABEL[st.from]+' → '+ACTOR_LABEL[st.to]+'：'+st.text+
+    (st.apis?.length?' · '+st.apis.join('、'):''),Math.floor((W-48)/7)))]:[];
+  const extraSvg=extra.length?text(extra,pad+10,y+18):'';
+  const h=y+extra.length*21+16;
+  const inner=main.slice(main.indexOf('>')+1,-6);
+  return '<svg class="po-seq" viewBox="0 0 '+W+' '+h+'" style="width:'+W+'px;height:auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="'+esc(f.name)+'">'+
+    text([point!==null?'共同步驟':'原流程'],pad,20)+'<g transform="translate('+((W-baseW)/2)+',28)">'+inner+'</g>'+
+    text([point!==null?'第 '+point+' 步後依情況分流':'分支情境 · 接續點尚未標註'],pad,baseH+53)+cards.join('')+extraSvg+'</svg>';
+}
+
+/** One figure: shared steps once, conditions and outcomes beside each other. */
+export function flowFigure(f: PoFlow, apiName: (id:string)=>string, chip:(id:string)=>string, location:string): string {
+  const svg = (flow:PoFlow) => '<div class="scroll">' + seqSvg(flow,apiName,location) + '</div>';
+  if (!f.branches?.length) return svg(f);
+  const split = splitPoint(f);
+  const hasFork = split !== null;
+  const point = split ?? f.steps.length;
+  const steps = (items:PoFlow['steps']) => '<ol>' + items.map(s=>'<li><b>'+esc(ACTOR_LABEL[s.from]+' → '+ACTOR_LABEL[s.to])+'</b><div>'+esc(s.text)+
+    (s.apis?.length ? ' '+s.apis.map(chip).join(' ') : '')+'</div></li>').join('')+'</ol>';
+  const after = hasFork && point < f.steps.length ? '<div class="po-flow-supplement">'+
+    '<b>原流程補充與限制</b>'+steps(f.steps.slice(point))+'</div>' : '';
+  return '<figure class="po-flow-map"><figcaption>' + (hasFork ? '共同步驟' : '原流程') + '</figcaption>' +
+    svg({...f,steps:f.steps.slice(0,point)}) + '<div class="po-flow-junction">' +
+    (hasFork ? '第 '+point+' 步後依情況分流' : '分支情境 · 接續點尚未標註') + '</div>' +
+    '<div class="po-flow-branches">'+f.branches.map((branch,index)=>'<section class="po-flow-branch"><h4><small>' +
+      (index+1) + '</small> ' + esc(branch.label) + '</h4><p><b>條件：</b>'+esc(branch.when)+'</p>'+steps(branch.steps)+'</section>').join('')+
+    '</div>'+after+'</figure>';
+}
+
 export interface PoPage {
   id: string;
   nav: string;
@@ -594,7 +733,7 @@ function htmlCtx(plan: Plan, opts: { inline: Inline; print: boolean }) {
   const apiById = new Map(plan.apis.map((a) => [a.id, a]));
   const chip = (id: string, withName = true) => apiChip(apiById.get(id), id, withName);
   const scList = (ids: string[]) => ids.map((x) => `<span class="chip">${esc(screenName(x))}</span>`).join('');
-  const ownerTag = (w?: string) => `<span class="own">${w ? `歸 ${link(`#${w}`, esc(workName(w)))}` : '多張卡共用'}</span>`;
+  const ownerTag = (w?: string, shared = 0) => `<span class="own">${w ? `歸 ${link(`#${w}`, esc(workName(w)))}` : reviewVersion(plan) ? shared > 1 ? '多張卡共用' : '' : '多張卡共用'}</span>`;
   const fieldRef = (ref: string) => {
     const { e, f } = fieldOf(ref);
     return e && f ? `<code>${esc(e.code)}.${esc(f.code)}</code><span class="zh">${esc(e.name)}的${esc(f.name)}</span>` : `<code>${esc(ref)}</code>`;
@@ -605,27 +744,27 @@ function htmlCtx(plan: Plan, opts: { inline: Inline; print: boolean }) {
   /** anchor 為 false 時不帶 id（工作卡裡的副本），改放一個連到共用頁的「原處」 */
   const idAttr = (id: string, anchor: boolean) => (anchor ? ` id="po-${esc(id)}"` : '');
   const home = (id: string, anchor: boolean) => (anchor ? '' : ` ${link(`#po-${id}`, '原處', {'class': 'home'})}`);
-  const rule = (r: PoRule, anchor = true) => `<article class="rule"${idAttr(r.id, anchor)}><header><b>${esc(r.title)}</b><span><span class="owner ${r.owner}">${OWNER_LABEL[r.owner]}</span>${anchor ? ownerTag(r.work) : home(r.id, anchor)}</span></header>
-<div class="stmt">${p(r.statement)}</div>
+  const rule = (r: PoRule, anchor = true) => `<article class="rule${reviewVersion(plan) ? ' po-rule-review' : ''}"${idAttr(r.id, anchor)}><header><b>${esc((reviewVersion(plan) ? r.id + ' ' : '') + r.title)}</b><span><span class="owner ${r.owner}">${OWNER_LABEL[r.owner]}</span>${anchor ? ownerTag(r.work, r.use?.works?.length) : home(r.id, anchor)}</span></header>
+${reviewUseHtml(plan, r, undefined, 'refs')}${r.illustrationTs ? '<div class="po-rule-layout"><div>' : ''}<div class="stmt">${reviewVersion(plan) ? '<h4>怎麼判定</h4>' : ''}${p(r.statement)}</div>
 ${r.decision ? `<table class="decision"><thead><tr>${r.decision.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${r.decision.rows.map((row) => `<tr>${row.map((c) => `<td>${opts.inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
 <div class="lbl">例子</div><table class="extable"><thead><tr><th>情況</th><th>畫面應該</th></tr></thead><tbody>${r.examples.map((x) => `<tr><td>${p(x.given)}</td><td>${p(x.expect)}</td></tr>`).join('')}</tbody></table>
-${r.basis.length ? `<div class="field-basis"><span class="lbl">依據欄位</span>${r.basis.map((b) => `<span class="fref">${fieldRef(b)}</span>`).join('')}</div>` : ''}</article>`;
-  const flow = (f: PoFlow, anchor = true, h = 'h3', location = 'flow') => `<${h}${idAttr(f.id, anchor)}>${esc(f.name)} ${anchor ? ownerTag(f.work) : home(f.id, anchor)}</${h}><div class="scroll">${seqSvg(f, (id) => {
+${r.basis.length ? `<div class="field-basis"><span class="lbl">依據欄位</span>${r.basis.map((b) => `<span class="fref">${fieldRef(b)}</span>`).join('')}</div>` : ''}${r.illustrationTs ? '</div><div>' + tsIllustration(r.illustrationTs) + '</div></div>' : ''}${reviewUseHtml(plan, r, undefined, 'works')}</article>`;
+  const flow = (f: PoFlow, anchor = true, h = 'h3', location = 'flow') => `<${h}${idAttr(f.id, anchor)}>${esc((reviewVersion(plan) ? f.id + ' ' : '') + f.name)} ${anchor ? ownerTag(f.work, f.use?.works?.length) : home(f.id, anchor)}</${h}>${reviewUseHtml(plan, f, anchor ? undefined : location)}${flowFigure(f, id => {
         const a = apiById.get(id);
-        return a ? `${a.name}　${apiPath(a)}` : id;
-      }, location)}</div>${f.failures.length || anchor ? `<table><thead><tr><th>步驟</th><th>失敗或刷新</th><th>處理</th><th>狀態</th></tr></thead><tbody>${f.failures.map((x) => `<tr><td>${x.step}</td><td>${esc(x.what)}</td><td>${p(x.handling)}</td><td>${mark(x.mark)}</td></tr>`).join('')}</tbody></table>` : ''}`;
-  const logic = (l: PoLogic, anchor = true, h = 'h3') => `<article class="logic"${idAttr(l.id, anchor)}><${h}>${esc(l.name)} ${anchor ? ownerTag(l.work) : home(l.id, anchor)}</${h}><p>${p(l.purpose)}</p>
+        return a ? a.name + '　' + apiPath(a) : id;
+      }, chip, location)}${f.failures.length || (anchor && !reviewVersion(plan)) ? `<table><thead><tr><th>步驟</th><th>失敗或刷新</th><th>處理</th><th>狀態</th></tr></thead><tbody>${f.failures.map((x) => `<tr><td>${x.step}</td><td>${esc(x.what)}</td><td>${p(x.handling)}</td><td>${mark(x.mark)}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  const logic = (l: PoLogic, anchor = true, h = 'h3', location?: string) => `<article class="logic"${anchor ? idAttr(l.id, true) : location ? ' id="' + esc(location + '-' + l.id) + '"' : ''}><${h}>${esc((reviewVersion(plan) ? l.id + ' ' : '') + l.name)} ${anchor ? ownerTag(l.work, l.use?.works?.length) : home(l.id, anchor)}</${h}>${reviewUseHtml(plan, l, anchor ? undefined : location)}${logicTypeHtml(l.typeContract, chip, l.illustrationTs)}<p>${p(l.purpose)}</p>
 <div class="io"><div><div class="lbl">輸入</div>${l.inputs.map((b) => `<div class="fref">${fieldRef(b)}</div>`).join('')}</div><div><div class="lbl">輸出</div>${p(l.output)}</div></div>
 <div class="lbl">步驟</div><ol class="steps">${l.steps.map((x) => `<li>${p(x)}</li>`).join('')}</ol>
 ${l.examples.length ? `<table class="extable"><thead><tr><th>輸入情況</th><th>結果</th></tr></thead><tbody>${l.examples.map((x) => `<tr><td>${p(x.input)}</td><td>${p(x.output)}</td></tr>`).join('')}</tbody></table>` : ''}
-<div class="lbl">${R.pseudo}</div><pre>${anchor ? esc(l.code) : highlightPseudo(l.code)}</pre></article>`;
+<div class="lbl">${R.pseudo}</div><pre>${highlightPseudo(l.code)}</pre></article>`;
   const copyTable = (items: PoCopy[], work?: Work, kind: 'main' | 'reuse' = 'main', warnings: PlanIssue[] = []) =>
     copyRows(plan, items, kind, {
       work, refText,
       warning: id => warnings.filter(i => i.subject?.endsWith(':' + id))
         .map(i => '<small>' + esc(i.message) + '</small>').join(''),
     });
-  const note = (n: PoPortNote) => `<div class="note" data-kind="${n.kind}"><span class="tag ${n.kind}">${NOTE_KIND_LABEL[n.kind]}</span><div>${p(n.text)}</div></div>`;
+  const note = (n: PoPortNote) => `<div class="note" data-kind="${n.kind}"><span class="tag ${n.kind}">${NOTE_KIND_LABEL[n.kind]}</span><div>${p(n.text)}${n.works?.length ? '<p>' + n.works.map(id => link('#' + id, esc(id + ' ' + workName(id)))).join('、') + '</p>' : ''}</div></div>`;
   return { p, apiById, chip, scList, ownerTag, fieldRef, entRef, mark, open, rule, flow, logic, copyTable, note };
 }
 
@@ -635,19 +774,30 @@ export function fieldHelp(id: string, label: string, body: string, print: boolea
   return helpButton(id,label,body,print);
 }
 
-export function poPages(plan: Plan, opts: { inline: Inline; print: boolean; resourceWarnings?: PlanIssue[] }): PoPage[] {
+export function poPages(plan: Plan, opts: { inline: Inline; print: boolean; resourceWarnings?: PlanIssue[]; modelPrefix?: string; onlyModel?: boolean; copyCsv?: string; modelMedia?: ModelMedia }): PoPage[] {
   if (!plan.po) return [];
   const { po, byId, screenName, workName, scenarioName, fieldOf, typeText } = lookup(plan);
   const { p, apiById, chip, scList, fieldRef, entRef, mark, rule, flow, logic, copyTable, note } = htmlCtx(plan, opts);
   const apiSources = apiSourcesOf(plan);
-  const mapOf = (ref: string) => (po.backend?.mappings ?? []).filter((m) => m.field === ref).map((m) => `${chip(m.api, false)} <code>${esc(m.path)}</code>`).join('<br>');
+  const showSources = hasFieldSources(plan);
+  const sourcesOf = (field: PoField, ref: string) => fieldSources(plan, field, ref).map(row => {
+    const scope = row.works.map(id => link('#' + id, esc(id + ' ' + workName(id)))).join('、');
+    const questions = (row.questions ?? []).map(id => link('#' + id, esc(id))).join('、');
+    const evidence = row.kind === 'mapped' ? `已確認來源 · ${chip(row.api, false)} <code>${esc(row.path)}</code>` :
+      row.kind === 'candidate' ? `候選來源 · ${chip(row.api, false)} · 待確認` :
+      row.kind === 'local' ? link(row.evidence.href, esc(row.evidence.label)) :
+      '<span class="warn">待確認</span>';
+    return [scope, evidence, questions].filter(Boolean).join(' · ');
+  }).join('<br>');
   let helpNumber = 0;
-  const help = (label: string, content: string) => fieldHelp('po-help-' + (++helpNumber), label, content, opts.print);
-  const wrap = (title: string, inner: string, guide = '') => '<div class="po"><header class="po-title"><h2>'
-    + esc(title) + '</h2>' + (guide ? help(title + '閱讀說明', guide) : '') + '</header><div data-block="content">' + inner + '</div></div>';
+  const help = (label: string, content: string) => fieldHelp((opts.modelPrefix ?? 'po-') + 'help-' + (++helpNumber), label, content, opts.print);
+  const wrap = (title: string, inner: string, guide = '', reportTitle?: 'model-title' | 'copy-title') =>
+    '<div class="po"><header class="po-title">' +
+    (reportTitle ? reportHeading(title, 2, reportTitle) : '<h2>' + esc(title) + '</h2>') +
+    (guide ? help(title + '閱讀說明', guide) : '') + '</header><div data-block="content">' + inner + '</div></div>';
   const pages: PoPage[] = [];
 
-  if (po.premises.length || po.screens.length) pages.push({
+  if (!reviewVersion(plan) && (po.premises.length || po.screens.length)) pages.push({
     id: 'po-premise',
     nav: '核心前提與端口',
     body: wrap('核心前提與端口', `<div class="cards">${po.premises.map((x) => `<div class="pcard"><div class="ch">${mark(x.mark)}<b>${esc(x.title)}</b></div><div>${p(x.text)}</div></div>`).join('')}</div>
@@ -661,40 +811,43 @@ export function poPages(plan: Plan, opts: { inline: Inline; print: boolean; reso
       .join('')}</tbody></table>`),
   });
 
+  const revised = reviewVersion(plan);
+  const modelPrefix = opts.modelPrefix ?? 'po-';
   const relRows = po.entities.flatMap((e) => (e.relations ?? []).map((r) => {
     const [c1, c2] = r.cardinality.split(':');
     const word = (c: string) => (c === 'n' ? '多個' : '一個');
     return `<tr><td>${word(c1)} <code>${esc(e.code)}</code>${esc(e.name)}</td><td>對應 ${word(c2)} <code>${esc(byId.get(r.to)?.code ?? r.to)}</code>${esc(byId.get(r.to)?.name ?? '')}</td><td>${esc(r.label)}</td></tr>`;
   }));
-  const cols = po.backend ? 6 : 5;
+  const cols = showSources ? 6 : 5;
   const fieldRow = (e: PoEntity, f: PoField, cls: string) =>
-    `<tr class="${cls}"><td><code>${esc(f.code)}</code><span class="zh">${esc(f.name)}</span>${f.note ? help(f.name + '欄位說明', `<p>${p(f.note)}</p>`) : ''}</td><td><code>${esc(typeText(f.type))}</code></td><td>${f.required ? '<span class="dot req"></span>必填' : '<span class="dot opt"></span>選填'}</td><td>${f.missing ? p(f.missing) : '—'}</td><td>${scList(f.screens)}</td>${po.backend ? `<td>${mapOf(`${e.id}.${f.code}`) || '<span class="warn">未對照</span>'}</td>` : ''}</tr>`;
-  if (po.entities.length) pages.push({
-    id: 'po-model',
-    nav: '資料模型',
-    body: wrap('資料模型', `
+    `<tr class="${cls}"><td><code>${esc(f.code)}</code><span class="zh">${esc(f.name)}</span>${f.note ? help(f.name + '欄位說明', `<p>${p(f.note)}</p>`) : ''}</td><td><code>${esc(typeText(f.type))}</code></td><td>${f.required ? '<span class="dot req"></span>必填' : '<span class="dot opt"></span>選填'}</td><td>${f.missing ? p(f.missing) : '—'}</td><td>${scList(f.screens)}</td>${showSources ? `<td>${sourcesOf(f, `${e.id}.${f.code}`)}</td>` : ''}</tr>`;
+  const models = po.entities.length ? `
 <div class="scroll">${erSvg(po, apiSources)}</div>
 ${relRows.length ? `<h3>關係一覽</h3><table class="narrow"><thead><tr><th>從</th><th>到</th><th>說明</th></tr></thead><tbody>${relRows.join('')}</tbody></table>` : ''}
 ${po.entities
       .filter((e) => e.kind === 'entity')
-      .map((e) => `<h3 id="po-${esc(e.id)}"><code class="big">${esc(e.code)}</code> ${esc(e.name)}</h3><p class="sub">${p(e.description)}</p><table><thead><tr><th>欄位</th><th>型別</th><th>必填${help('必填欄位說明', '<p>資料來源必須提供這個欄位。選填欄位的缺值行為列在下一欄。</p>')}</th><th>缺值處理</th><th>用在</th>${po.backend ? '<th>後端來源</th>' : ''}</tr></thead><tbody>${(e.fields ?? []).map((f) => fieldRow(e, f, '')).join('')}${(e.variants ?? [])
+      .map((e) => `<h3 id="po-${esc(e.id)}"><code class="big">${esc(e.code)}</code> ${esc(e.name)}</h3><p class="sub">${p(e.description)}</p><table><thead><tr><th>欄位</th><th>型別</th><th>必填${help('必填欄位說明', '<p>資料來源必須提供這個欄位。選填欄位的缺值行為列在下一欄。</p>')}</th><th>缺值處理</th><th>用在</th>${showSources ? '<th>欄位來源</th>' : ''}</tr></thead><tbody>${(e.fields ?? []).map((f) => fieldRow(e, f, '')).join('')}${(e.variants ?? [])
         .map((v) => `<tr class="vh"><td colspan="${cols}">◆ 只有 ${esc(v.when)} 時</td></tr>${v.fields.map((f) => fieldRow(e, f, 'v')).join('')}`)
         .join('')}</tbody></table>`)
       .join('')}
 ${po.entities.some((e) => e.kind === 'enum') ? `<h3>列舉</h3><table><thead><tr><th>列舉</th><th>可以是</th></tr></thead><tbody>${po.entities
       .filter((e) => e.kind === 'enum')
-      .map((e) => `<tr id="po-${esc(e.id)}"><td><code class="big">${esc(e.code)}</code><span class="zh">${esc(e.name)}</span></td><td>${(e.values ?? []).map((v) => `<code>${esc(v.code)}</code> ${esc(v.name)}${v.note ? help(v.name + '列舉值說明', `<p>${p(v.note)}</p>`) : ''}`).join('<br>')}</td></tr>`)
-      .join('')}</tbody></table>` : ''}`, `<ol>
-<li>每個方塊是一種資料。上方是中文名，右邊灰字是程式裡用的英文名。</li>
-<li>方塊裡一行是一個欄位。左邊是英文欄位名，右邊是型別。<span class="dot req"></span> 是必填，<span class="dot opt"></span> 是選填；選填欄位缺值時怎麼處理，寫在下面的欄位表。</li>
-<li><b>黃色那一列以下</b>，是只有某種情況才有的欄位。</li>
-<li>線是兩種資料的關係，看線兩端的記號。一條直線代表「一個」，分岔的爪代表「多個」；線上的字是關係的說明。</li>
-<li><b>型別寫的是另一個英文名</b>，代表值只能從那個列舉裡選，或指向那種資料；後面加 <code>[]</code> 代表是一串清單。</li>
-${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支後端 API 提供，點了可以看後端文件。</li>' : ''}
-</ol>`),
-  });
+      .map((e) => `<tr id="po-${esc(e.id)}"><td><code class="big">${esc(e.code)}</code><span class="zh">${esc(e.name)}</span></td><td>${(e.values ?? []).map((v) => `<code>${esc(v.code)}</code> ${v.note ? `<span class="nowrap">${esc(v.name)}${help(v.name + '列舉值說明', `<p>${p(v.note)}</p>`)}</span>` : esc(v.name)}`).join('<br>')}</td></tr>`)
+      .join('')}</tbody></table>` : ''}` : '';
+  if (models || (revised && (po.dataNeeds.length || po.viewContracts?.length))) {
+    const title = revised ? '資料模型與介面' : '資料模型';
+    const flowDiagram = (id: string, location: string) => {
+      const flow = po.flows.find(item => item.id === id);
+      if (!flow) return '';
+      return flowFigure(flow, api => apiById.get(api)?.name ?? api, chip, location);
+    };
+    const modelDefs = models.replaceAll('id="po-', 'id="' + modelPrefix).replaceAll('url(#po-', 'url(#' + modelPrefix);
+    const content = revised ? modelHtml(plan, modelPrefix, chip, modelDefs, flowDiagram, opts.modelMedia) : models;
+    pages.push({id: 'po-model', nav: title, body: wrap(title, content, '', revised && !opts.onlyModel ? 'model-title' : undefined)});
+  }
 
-  if (po.dataNeeds.length) pages.push({
+  if (opts.onlyModel) return pages.filter(page => page.id === 'po-model');
+  if (!revised && po.dataNeeds.length) pages.push({
     id: 'po-data',
     nav: '畫面需要的資料',
     body: wrap('畫面需要的資料', `<table><thead><tr><th>資料</th><th>取得時機${help('取得時機說明', '<p>在哪個畫面事件讀取資料，例如進入頁面或送出操作後。</p>')}</th><th>更新與失效${help('更新與失效說明', '<p>何時重新取得資料，以及何時停止使用舊值。</p>')}</th><th>取不到時</th><th>限制</th><th>用在</th><th>後端 API</th></tr></thead><tbody>${po.dataNeeds
@@ -707,31 +860,32 @@ ${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支�
 
   if (po.rules.length) pages.push({
     id: 'po-rules',
-    nav: '規則與負責端',
-    body: wrap('規則與負責端', `
+    nav: revised ? '共用規則' : '規則與負責端',
+    body: wrap(revised ? '共用規則' : '規則與負責端', `
 <div class="rules">${po.rules.map((r) => rule(r)).join('')}</div>`, `<p>每條規則先看一句話，再看判斷表或例子。<br>「負責」是這條規則由哪一邊保證正確：後端負責時，前端只照後端給的值顯示、不自己算。</p>`),
   });
 
   if (po.flows.length) pages.push({
     id: 'po-flows',
-    nav: '關鍵流程',
-    body: wrap('關鍵流程', `${po.flows.map((f) => flow(f)).join('')}`, `<p>由上往下照順序讀，箭頭是誰把什麼交給誰。<br>帶 ⚠ 的步驟有失敗處理，寫在圖下面的表；藍色編號是用到的 API，點了看後端文件。</p>`),
+    nav: revised ? '流程時序' : '關鍵流程',
+    body: wrap(revised ? '流程時序' : '關鍵流程', `${po.flows.map((f) => flow(f)).join('')}`, `<p>由上往下照順序讀，箭頭是誰把什麼交給誰。<br>帶 ⚠ 的步驟有失敗處理，寫在圖下面的表；藍色編號是用到的 API，點了看後端文件。</p>`),
   });
 
   if (po.logic.length) pages.push({
     id: 'po-logic',
-    nav: '邏輯',
-    body: wrap('邏輯', `${po.logic.map((l) => logic(l)).join('')}`, `<p>先看中文步驟和例子就能理解。<br>pseudocode 給工程師實作用，寫法接近 JS 但不寫型別，Web 和 App 各自翻成自己的程式。</p>`),
+    nav: revised ? '判斷邏輯' : '邏輯',
+    body: wrap(revised ? '判斷邏輯' : '邏輯', `${po.logic.map((l) => logic(l)).join('')}`, `<p>先看中文步驟和例子就能理解。<br>pseudocode 給工程師實作用，寫法接近 JS 但不寫型別，Web 和 App 各自翻成自己的程式。</p>`),
   });
 
+  const shownNotes = crossPortNotes(plan);
   const noteRows = [...po.screens.map((x) => ({ id: x.id, name: x.name })), { id: '', name: '整頁通用' }];
-  if (po.portNotes.length) pages.push({
+  if (shownNotes.length) pages.push({
     id: 'po-ports',
     nav: '各端注意事項',
-    body: wrap('各端注意事項', `${opts.print ? '' : `<div class="filter" role="group" aria-label="篩選">${filterButton('全部',po.portNotes.length,true,{'data-kind':'all',class:'on'})}${NOTE_KINDS.map(k => filterButton(NOTE_KIND_LABEL[k],po.portNotes.filter(n => n.kind===k).length,false,{'data-kind':k})).join('')}</div>`}
+    body: wrap('各端注意事項', `${opts.print ? '' : `<div class="filter" role="group" aria-label="篩選">${filterButton('全部',shownNotes.length,true,{'data-kind':'all',class:'on'})}${NOTE_KINDS.map(k => filterButton(NOTE_KIND_LABEL[k],shownNotes.filter(n => n.kind===k).length,false,{'data-kind':k})).join('')}</div>`}
 <table class="notes"><thead><tr><th>畫面</th>${po.ports.map((x) => `<th>${PORT_LABEL[x]}</th>`).join('')}</tr></thead><tbody>${noteRows
       .map((row) => {
-        const notesFor = (port: Port) => po.portNotes.filter((n) => n.port === port && (row.id ? n.screens?.includes(row.id) : !n.screens?.length));
+        const notesFor = (port: Port) => shownNotes.filter((n) => n.port === port && (row.id ? n.screens?.includes(row.id) : !n.screens?.length));
         if (!po.ports.some((x) => notesFor(x).length)) return '';
         return `<tr><td><b>${esc(row.name)}</b></td>${po.ports.map((x) => `<td>${notesFor(x).map(note).join('') || '<span class="sub">—</span>'}</td>`).join('')}</tr>`;
       })
@@ -747,32 +901,38 @@ ${po.backend ? '<li><b>藍字「來源」</b>是這個方塊的資料由哪支�
     pages.push({
       id: 'po-copy',
       nav: R.workCopy,
-      body: wrap(R.workCopy, primary + reference, `<p>新增、改文案與待確認的項目列在前面。文案與 key 都不變的項目收在「沿用原 key」。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>文案 ID 可用來對照規則和工作卡。文案或 key 待確認時，請分別追蹤。</p>`),
+      body: wrap(R.workCopy, revised ? copyAuditHtml(plan, opts.copyCsv) : primary + reference, `<p>新增、改文案與待確認的項目列在前面。文案與 key 都不變的項目收在「沿用原 key」。文案寫預設語系的實際模板；插值寫法各端可不同，名稱要一致。<br>文案 ID 可用來對照規則和工作卡。文案或 key 待確認時，請分別追蹤。</p>`, revised ? 'copy-title' : undefined),
     });
   }
 
   const missingKinds = SCENARIO_KINDS.filter((k) => !po.scenarios.some((x) => x.kind === k));
   const stagesOf = (id: string) => po.stages.filter((g) => g.scenarios.includes(id));
-  if (po.scenarios.length) pages.push({
+  const legacyStageTargets = !revised && po.development ? stageScenarioAnchors(plan) : new Map<string, string>();
+  if (revised && po.scenarios.length) {
+    pages.push({id: 'review-acceptance', nav: '內部驗收重點', body: wrap('內部驗收重點', scenarioHtml(plan, 'internal', 'review-', opts.print))});
+    pages.push({id: 'po-scenarios', nav: '測試情境', body: wrap('測試情境', scenarioHtml(plan, 'all', 'po-', opts.print))});
+  }
+  if (!revised && po.scenarios.length) pages.push({
     id: 'po-scenarios',
     nav: '共用測試情境',
     body: wrap('共用測試情境', `
 ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missingKinds.map((k) => `<span class="tag gap">${SCENARIO_KIND_LABEL[k]}</span>`).join('')}</p>` : ''}
 <table class="cases"><thead><tr><th class="no">#</th><th>情境</th><th>準備的資料</th><th>預期看到</th><th>在哪些畫面驗</th><th>哪個階段跑</th></tr></thead><tbody>${po.scenarios
-      .map((x, i) => `<tr id="po-${esc(x.id)}"><td class="no">${i + 1}</td><td><b>${esc(x.name)}</b><div><span class="tag k">${SCENARIO_KIND_LABEL[x.kind]}</span></div></td><td>${p(x.data)}</td><td>${p(x.expect)}</td><td>${scList(x.screens)}</td><td>${stagesOf(x.id).map((g) => `<span class="ev ${g.evidence}">${esc(g.name)}</span>`).join(' ') || '<span class="sub">還沒排</span>'}</td></tr>`)
+      .map((x, i) => `<tr id="po-${esc(x.id)}"><td class="no">${i + 1}</td><td>${[...legacyStageTargets].filter(([, scenario]) => scenario === x.id).map(([id]) => `<span id="${esc(id)}"></span>`).join('')}<b>${esc(x.name)}</b><div><span class="tag k">${SCENARIO_KIND_LABEL[x.kind]}</span></div></td><td>${p(x.data)}</td><td>${p(x.expect)}</td><td>${scList(x.screens)}</td><td>${stagesOf(x.id).map((g) => `<span class="ev ${g.evidence}">${esc(g.name)}</span>`).join(' ') || '<span class="sub">還沒排</span>'}</td></tr>`)
       .join('')}</tbody></table>`, `<p>兩端用同一份假資料自測，Demo 也照它走。<br>一列是一個測試案例：照「準備的資料」做出畫面，要看到「預期看到」。</p>`),
   });
 
-  if (po.stages.length) pages.push({
+  if ((!revised || !po.development) && po.stages.length) pages.push({
     id: 'po-stages',
     nav: '階段與驗收證據',
     body: wrap('階段與驗收證據', `
 <div class="stepper">${po.stages
-      .map((g, i) => `${i ? '<div class="step-arrow">→</div>' : ''}<div class="stage-card" id="po-${esc(g.id)}"><div class="sn">第 ${i + 1} 階段</div><div class="st">${esc(g.name)}</div><span class="ev ${g.evidence}">證據：${EVIDENCE_LABEL[g.evidence]}</span><div class="lbl">工作</div><div>${g.works.map((w) => `<span class="chip">${esc(workName(w))}</span>`).join('')}</div><div class="lbl">要跑的情境（${g.scenarios.length}）</div><div>${g.scenarios.map((x) => `<span class="chip">${esc(scenarioName(x))}</span>`).join('')}</div><div class="lbl">不涵蓋</div><div class="nc">${p(g.notCovered)}</div></div>`)
+      .map((g, i) => `${i ? '<div class="step-arrow">→</div>' : ''}<div class="stage-card" id="${legacyStageTargets.has('po-' + g.id) ? 'po-stage-detail-' : 'po-'}${esc(g.id)}"><div class="sn">第 ${i + 1} 階段</div><div class="st">${esc(g.name)}</div><span class="ev ${g.evidence}">證據：${EVIDENCE_LABEL[g.evidence]}</span><div class="lbl">工作</div><div>${g.works.map((w) => `<span class="chip">${esc(workName(w))}</span>`).join('')}</div><div class="lbl">要跑的情境（${g.scenarios.length}）</div><div>${g.scenarios.map((x) => `<span class="chip">${esc(scenarioName(x))}</span>`).join('')}</div><div class="lbl">不涵蓋</div><div class="nc">${p(g.notCovered)}</div></div>`)
       .join('')}</div>`, `<p>由左到右是驗收的順序。<br>每一階段只證明它那一種證據；「不涵蓋」的部分要等後面的階段。</p>`),
   });
 
-  if (po.demo) {
+  if (revised && po.development) pages.push({id:'po-demo', nav:'Demo 議程', body:wrap('Demo 議程', demoSessionsHtml(plan, true))});
+  else if (po.demo) {
     const d = po.demo;
     pages.push({
       id: 'po-demo',
@@ -789,17 +949,68 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
     pages.push({
       id: 'po-backend',
       nav: '後端對照',
-      body: wrap('後端對照', `<table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}${m.work ? '（'+esc(workNameForMap(plan,m.work))+'）' : ''}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}`, `<p>每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p>`),
+      body: wrap('後端對照', (po.backend.gapDetails?.length ? gapHtml(plan, chip) + '<details><summary>原有欄位對照及缺口（' + (po.backend.mappings.length + po.backend.gaps.length) + ' 筆）</summary>' : '') + `<table><thead><tr><th>模型欄位</th><th>API</th><th>後端欄位</th></tr></thead><tbody>${po.backend.mappings.map((m) => `<tr><td>${fieldRef(m.field)}${m.work ? '（'+esc(workNameForMap(plan,m.work))+'）' : ''}</td><td>${chip(m.api)}</td><td><code>${esc(m.path)}</code>${m.note ? `<div class="sub">${p(m.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>${po.backend.gaps.length ? `<h3>對不上的地方</h3><ul class="gaps">${po.backend.gaps.map((g) => `<li><span class="tag">${GAP_KIND_LABEL[g.kind]}</span><div>${p(g.text)}${g.question ? `<div class="sub">要問：${p(g.question)}</div>` : ''}</div></li>`).join('')}</ul>` : ''}` + (po.backend.gapDetails?.length ? '</details>' : ''), `<p>每列是 wire up 要做的事；對不上的地方列在下面，要變成待確認問題。</p>`),
     });
   }
 
   const subtasks = poSubtasks(plan);
+  const newJira = () => {
+    const sources: Record<string,{target:string;label:string}> = {
+      '開發計劃':{target:'development-plan',label:'開發計畫'},'內部驗收重點':{target:'review-acceptance',label:'內部驗收重點'},
+      'model／interface':{target:'po-model',label:'資料模型'},'Demo 議程與會議紀錄':{target:'po-demo',label:'Demo 議程'},
+      '確認管理':{target:'appendix-questions',label:'待確認追蹤'},
+    };
+    const support = subtasks.filter(([name]) => !plan.works.some(w => name === w.id + ' ' + w.name));
+    const impl = subtasks.filter(([name]) => plan.works.some(w => name === w.id + ' ' + w.name));
+    const supportRows = support.map(([name,items]) => {
+      const source = sources[name];
+      return [esc(name),items.map(esc).join('、'),source ? link('#'+source.target,esc(source.label)) : '—'];
+    });
+    const implRows = impl.map(([name,items]) => {
+      const id = name.split(' ',1)[0];
+      const groups = Map.groupBy(items,item=>item.includes('：') ? item.slice(0,item.indexOf('：')) : item);
+      const detail = [...groups].map(([label,items]) => '<span' + (label === '文案' ? ' class="copy"' : '') + '><b>' + esc(label) + '</b>' +
+        (items[0] === label ? '' : '　' + items.map(item=>esc(item.slice(label.length+1))).join('、')) + '</span>').join('');
+      return [reportReference({kind:'work',id,title:name.slice(id.length+1)},'title'),'<div class="jira-compact">'+detail+'</div>'];
+    });
+    return '<span id="po-jira-support"></span>'+reportHeading('配套子任務（'+support.length+' 張）',3)+
+      reportTable([{label:'任務',width:25},{label:'收錄內容',width:53},{label:'規劃書來源',width:22}],supportRows,'compact')+
+      foldGroup('實作子任務（'+impl.length+' 張）',reportTable([{label:'工作卡',width:24},{label:'收錄內容',width:76}],implRows,'wide'),opts.print,{class:'po-jira-implementation'});
+  };
   pages.push({
     id: 'po-jira',
     nav: 'Jira 子任務',
-    body: wrap('Jira 子任務', `<table><thead><tr><th>子任務</th><th>放什麼</th></tr></thead><tbody>${subtasks.map(([t, items]) => `<tr><td><b>${t==='開發計劃'&&po.development?link('#development-plan',esc(t)):esc(t)}</b></td><td>${items.map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>`, `<p>每列是一張 Jira 子任務，內容由腳本從計劃書產生，寫在自動區塊裡。<br>圖片上傳成附件；某張太長時再拆，不放留言。</p>`),
+    body: wrap('Jira 子任務', revised ? newJira() : `<table><thead><tr><th>子任務</th><th>放什麼</th></tr></thead><tbody>${subtasks.map(([t, items]) => `<tr><td><b>${t==='開發計劃'&&po.development?link('#development-plan',esc(t)):esc(t)}</b></td><td>${items.map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>`, `<p>每列是一張 Jira 子任務，內容由腳本從計劃書產生，寫在自動區塊裡。<br>圖片上傳成附件；某張太長時再拆，不放留言。</p>`),
   });
   return pages;
+}
+
+export function crossPortNotes(plan: Plan): PoPortNote[] {
+  const po = plan.po!;
+  if (!reviewVersion(plan)) return po.portNotes;
+  const candidates = po.portNotes.filter(note => note.kind === 'diff' && note.works?.length && note.evidence);
+  const grouped = Map.groupBy(candidates.filter(n => n.comparison), n => n.comparison);
+  return [...grouped.values()].filter(notes => new Set(notes.map(n => n.port)).size > 1).flat();
+}
+
+export function embeddedPoHtml(plan: Plan, inline: Inline, print: boolean, modelMedia?: ModelMedia) {
+  const body = poPages(plan, { inline, print, modelPrefix: 'brief-model-', onlyModel: true, modelMedia }).find(p => p.id === 'po-model')?.body;
+  return { model: body ?? '', acceptance: plan.po!.scenarios.length ? scenarioHtml(plan, 'internal', 'brief-case-', print) : '' };
+}
+
+function mdJiraSubtasks(plan: Plan): string[] {
+  const subtasks = poSubtasks(plan);
+  const workNames = new Map(plan.works.map(w => [w.id + ' ' + w.name, w.id]));
+  const support = subtasks.filter(([name]) => !workNames.has(name));
+  const implementation = subtasks.filter(([name]) => workNames.has(name));
+  return ['<a id="po-jira"></a>', '', '### Jira 子任務', '',
+    ...(support.length ? ['<a id="po-jira-support"></a>', '', '#### 配套子任務（' + support.length + ' 張）', '',
+      ...mdTable(['任務','收錄內容'], support.map(([name,items]) => [name,items.join('、')]))] : []),
+    ...(implementation.length ? ['#### 實作子任務（' + implementation.length + ' 張）','',
+      ...mdTable(['工作卡','收錄內容'], implementation.map(([name,items]) => [
+        '[' + name + '](#' + workNames.get(name) + ')',items.join('、'),
+      ]))] : []),
+  ];
 }
 
 function workNameForMap(plan: Plan, id: string): string { return plan.works.find(w => w.id === id)?.name ?? id; }
@@ -810,7 +1021,7 @@ export function workPoScope(plan: Plan, w: Work) {
   const po = plan.po as PoSection;
   const screens = new Set(w.screens ?? []);
   const touches = (ids: string[] | undefined) => (ids ?? []).some((x) => screens.has(x));
-  const flows = po.flows.filter((x) => x.work === w.id);
+  const flows = po.flows.filter((x) => usesWork(x, w.id));
   const data = po.dataNeeds.filter((d) => touches(d.screens));
   const ents = new Set(data.flatMap((d) => d.entities));
   const apis = [
@@ -822,13 +1033,13 @@ export function workPoScope(plan: Plan, w: Work) {
   const ports = new Set(w.ports ?? []);
   return {
     screens: po.screens.filter((x) => screens.has(x.id)),
-    rules: po.rules.filter((x) => x.work === w.id),
+    rules: po.rules.filter((x) => usesWork(x, w.id)),
     flows,
-    logic: po.logic.filter((x) => x.work === w.id),
+    logic: po.logic.filter((x) => usesWork(x, w.id)),
     copy: workCopies(plan, w),
     data,
     apis,
-    notes: po.portNotes.filter((n) => ports.has(n.port) && (!n.screens?.length || touches(n.screens))),
+    notes: po.portNotes.filter((n) => ports.has(n.port) && (n.works ? n.works.includes(w.id) : !reviewVersion(plan) && (!n.screens?.length || touches(n.screens)))),
     scenarios: po.scenarios.filter((x) => touches(x.screens)),
   };
 }
@@ -836,6 +1047,10 @@ export function workPoScope(plan: Plan, w: Work) {
 /** Stage membership can prove a card association. A screen match alone is shared context. */
 export function projectWorkPo(plan: Plan, work: Work) {
   const scope = workPoScope(plan, work);
+  if (reviewVersion(plan)) {
+    const scenarios = plan.po!.scenarios.filter(c => scenarioWorks(plan, c.id).includes(work.id));
+    return { ...scope, scenarios, owned: scenarios, shared: [] };
+  }
   const cases = plan.po!.scenarios.map(scenario => {
     const stages = plan.po!.stages.filter(stage => stage.scenarios.includes(scenario.id));
     const owners = new Set(stages.flatMap(stage => stage.works));
@@ -853,24 +1068,31 @@ export function projectWorkPo(plan: Plan, work: Work) {
 
 export function workPoSections(plan: Plan, work: Work, scope: ReturnType<typeof projectWorkPo>, opts: { inline: Inline; print: boolean }) {
   const ctx = htmlCtx(plan, opts);
+  const modern = workCardPresentation(plan);
   const { screenName } = lookup(plan);
   const flows = scope.flows.map(f => {
     // Also provides a readable, printable equivalent for long labels and interactive SVG actions.
     const steps = f.steps.map(step => '<li><b>'+ACTOR_LABEL[step.from]+' → '+ACTOR_LABEL[step.to]+'</b> '+
       ctx.p(step.text)+' '+(step.apis ?? []).map(id => ctx.chip(id)).join(' ')+'</li>').join('');
     return '<article data-card-flow="'+esc(f.id)+'">'+ctx.flow(f,false,'h5',work.id)+
-      foldGroup('流程步驟（'+f.steps.length+' 筆）','<ol>'+steps+'</ol>',opts.print)+'</article>';
+      (modern ? reportFold('流程步驟','<ol>'+steps+'</ol>',{kind:'flow-steps',meta:'（'+f.steps.length+' 筆）',open:opts.print}) :
+        foldGroup('流程步驟（'+f.steps.length+' 筆）','<ol>'+steps+'</ol>',opts.print))+'</article>';
   }).join('');
-  const logic = scope.logic.map(l => '<div data-card-logic="'+esc(l.id)+'">'+ctx.logic(l,false,'h5')+'</div>').join('');
+  const logic = scope.logic.map(l => '<div data-card-logic="'+esc(l.id)+'">'+ctx.logic(l,false,'h5',work.id)+'</div>').join('');
   const group = (label: string, count: number, body: string) => count ? '<h4>'+label+' <small>'+count+' 筆</small></h4>'+body : '';
-  const notes = scope.notes.map(n => '<div class="card-port-note"><span>'+PORT_LABEL[n.port]+' · '+NOTE_KIND_LABEL[n.kind]+'</span><div><b>'+
-    (n.screens?.length ? esc(n.screens.map(screenName).join('、'))+'（畫面共用）' : '此端共用')+'</b><div>'+ctx.p(n.text)+'</div></div></div>').join('');
+  const notes = scope.notes.map(n => '<div class="card-port-note">'+(modern ? reportStatus(PORT_LABEL[n.port]+' · '+NOTE_KIND_LABEL[n.kind],'neutral') : '<span>'+PORT_LABEL[n.port]+' · '+NOTE_KIND_LABEL[n.kind]+'</span>')+'<div><b>'+
+    (n.works?.length ? '適用本卡' : n.screens?.length ? esc(n.screens.map(screenName).join('、'))+'（畫面共用）' : '此端共用')+'</b><div>'+ctx.p(n.text)+'</div></div></div>').join('');
   const cases = scope.owned.map(c => '<tr data-card-case="'+esc(c.id)+'"><td>'+link('#po-'+c.id,esc(c.name))+
     ' · '+SCENARIO_KIND_LABEL[c.kind]+'</td><td>'+ctx.p(c.data)+'</td><td>'+ctx.p(c.expect)+'</td></tr>').join('');
+  const caseTable = modern && scope.owned.length ? reportFold('測試情境',workTable('工作卡測試情境',['情境','準備的資料','預期看到'],scope.owned.map(c=>[
+      link('#po-'+c.id,esc(c.name))+'<div>'+reportStatus(SCENARIO_KIND_LABEL[c.kind],'neutral')+'</div>',ctx.p(c.data),ctx.p(c.expect),
+    ]),{rowAttrs:i=>({'data-card-case':scope.owned[i].id,id:'card-'+work.id+'-'+scope.owned[i].id})}),{kind:'test-cases',meta:'（'+scope.owned.length+' 筆）',open:opts.print}) :
+    group('測試情境',scope.owned.length,cases ? '<table><thead><tr><th>情境</th><th>準備的資料</th><th>預期看到</th></tr></thead><tbody>'+cases+'</tbody></table>' : '');
+  const rules = scope.rules.map(r => reportReference({kind:'plan',id:r.id,title:r.title},'title')).join('、');
   return {
-    process: group('關鍵流程',scope.flows.length,flows)+group('邏輯',scope.logic.length,logic),
-    notes: group('各端注意事項',scope.notes.length,notes),
-    tests: group('測試情境',scope.owned.length,cases ? '<table><thead><tr><th>情境</th><th>準備的資料</th><th>預期看到</th></tr></thead><tbody>'+cases+'</tbody></table>' : '')+
+    process: (reviewVersion(plan) && rules ? '<h4>共用規則</h4><p>' + rules + '</p>' : '') + group('關鍵流程',scope.flows.length,flows)+group('邏輯',scope.logic.length,logic),
+    notes: group('各端注意事項',scope.notes.length,notes ? '<div id="' + work.id + '-port-notes">' + notes + '</div>' : ''),
+    tests: caseTable+
       (scope.shared.length ? '<h4>共用測試情境</h4><p>'+scope.shared.map(c => link('#po-'+c.id,esc(c.name))).join('、')+'</p>' : ''),
   };
 }
@@ -1271,8 +1493,18 @@ export function poSubtasks(plan:Plan):[string,string[]][] {
     ...po.rules.filter((x) => x.work === w).map((x) => `規則：${x.title}`),
     ...po.flows.filter((x) => x.work === w).map((x) => `流程：${x.name}（時序圖）`),
     ...po.logic.filter((x) => x.work === w).map((x) => `邏輯：${x.name}`),
-    ...(w ? po.copy.filter((x) => x.work === w).map((x) => `文案：${x.name}`) : []),
+    ...(w ? po.copy.filter((x) => x.work === w).map((x) => `文案：${x.name}${reviewVersion(plan) ? '「' + (x.after ?? '文案待確認') + '」' : ''}`) : []),
   ];
+  if (reviewVersion(plan)) {
+    return [
+      ...(po.development ? [['開發計劃', ['開發計畫、里程碑與 Demo 安排', '範圍、決策頁、工作總覽']] as [string, string[]]] : []),
+      ...(po.scenarios.length ? [['內部驗收重點', ['驗收重點、測試情境與聯測安排']] as [string, string[]]] : []),
+      ...(po.entities.length || po.dataNeeds.length || po.viewContracts?.length ? [['model／interface', ['資料模型與介面、取得與更新', ...(po.backend ? ['後端對照'] : []), ...byWork(undefined)]] as [string, string[]]] : []),
+      ...plan.works.map((w): [string, string[]] => [w.id + ' ' + w.name, ['卡片內容', ...byWork(w.id)]]),
+      ...(po.development?.demos.length ? [['Demo 議程與會議紀錄', ['展示順序、會前準備、驗證情境', '會後由 PO 補紀錄']] as [string, string[]]] : []),
+      ...(plan.questions.length ? [['確認管理', ['待確認題目與狀態']] as [string, string[]]] : []),
+    ];
+  }
   return [
     ['開發計劃', [...(po.development ? ['開發計畫、里程碑與 Demo 安排'] : []),'範圍、決策頁、工作總覽', '核心前提與端口', '各端注意事項']],
     ['內部驗收重點', ['共用測試情境', '階段與驗收證據']],

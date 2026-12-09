@@ -139,6 +139,18 @@ test('checkTraces: linked docs need an index whose sections exist', () => {
   assert.match(checkTraces(p, dir).errors.map((e) => e.message).join('\n'), /原文找不到；重新產生索引/);
 });
 
+test('checkTraces: a linked doc indexed with a preface keeps that section outside batch review', () => {
+  const { dir, p } = setup();
+  writeFileSync(join(dir, 'sub.md'), '分組整理後的目錄頁，內容拆到子頁。\n');
+  writeFileSync(join(dir, 'index.json'), JSON.stringify({ docs: { ...INDEX.docs, 'sub.md': { ...INDEX.docs['sub.md'],
+    headings: [{ path: '（前言）' }], links: [{ heading: '（前言）', text: '01 總覽', url: 'https://wiki.example.com/pages/9' }] } } }));
+  p.scope.rows![0].trace = [[CHAIN[0], { doc: 'sub.md', heading: '（前言）', quote: '分組整理後的目錄頁' }]];
+  p.coverage!.follows = [{ doc: 'sub.md', heading: '（前言）', target: 'https://wiki.example.com/pages/9', reason: '子頁另行展開' }];
+  const messages = checkTraces(p, dir).errors.map((e) => e.message).join('\n');
+  assert.doesNotMatch(messages, /有「（前言）」這一節，原文找不到/);
+  assert.doesNotMatch(messages, /沒有「（前言）」這一節/);
+});
+
 test('validatePlan: scope rows need a trace or an inferred reason, and trace steps need doc, heading, quote', () => {
   const { dir, p } = setup((q) => {
     delete q.scope.rows![1].inferred;

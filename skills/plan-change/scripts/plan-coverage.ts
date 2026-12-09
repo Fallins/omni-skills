@@ -436,13 +436,14 @@ export interface LoadedDoc {
   headings: Map<string, SpecHeading>;
 }
 
-/** 讀 coverage.sources 與 coverage.linked 的全文與章節 */
-export function loadDocs(plan: Plan, planDir: string): Map<string, LoadedDoc> {
+/** 讀 coverage.sources 與 coverage.linked 的全文與章節；索引列了前言的文件也讀前言 */
+export function loadDocs(plan: Plan, planDir: string, index?: DocIndex): Map<string, LoadedDoc> {
   const docs = new Map<string, LoadedDoc>();
   for (const file of [...(plan.coverage?.sources ?? []), ...(plan.coverage?.linked ?? [])]) {
     if (docs.has(file) || !existsSync(join(planDir, file))) continue;
     const text = readFileSync(join(planDir, file), 'utf8');
-    docs.set(file, { text, headings: new Map(extractHeadings(text, SECTION_MAX_LEVEL, !!plan.coverage?.reviewHeadings).map(h => [h.path, h])) });
+    const preface = !!plan.coverage?.reviewHeadings || !!index?.docs[file]?.headings.some((h) => h.path === '（前言）');
+    docs.set(file, { text, headings: new Map(extractHeadings(text, SECTION_MAX_LEVEL, preface).map(h => [h.path, h])) });
   }
   return docs;
 }
@@ -511,8 +512,8 @@ export function checkTraces(plan: Plan, planDir: string, rules: SpecRule[] = [])
   }
   const sources = new Set(c.sources);
   const linked = new Set(c.linked ?? []);
-  const docs = loadDocs(plan, planDir);
   const index = loadIndex(plan, planDir);
+  const docs = loadDocs(plan, planDir, index);
   const batch = c.reviewHeadings;
   const involved = batch ? new Set([
     ...batch.map(ref => ref.doc),

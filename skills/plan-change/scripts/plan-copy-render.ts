@@ -1,3 +1,6 @@
+import { copyPortState, COPY_DECISION_LABEL } from './plan-copy-state.ts';
+import { reportStatus } from './plan-report-ui.ts';
+import { reviewVersion } from './plan-po-review.ts';
 import type { LedgerEntry, Plan, Work } from './plan-schema.ts';
 import { COPY_CHANGE_LABEL, PORT_LABEL, type PoCopy } from './plan-po.ts';
 import { escapeUi as esc, expandPanel, link, READER_LABELS, secondaryAction, workTable } from './plan-ui.ts';
@@ -11,7 +14,9 @@ const wording = (item: PoCopy) => item.after === null ? '文案待確認' : esc(
 export function workCopies(plan: Plan, work: Work): PoCopy[] {
   const list = plan.po?.copy ?? [];
   const ids = work.resourceReview?.translations;
-  if (!Array.isArray(ids)) return list.filter(item => item.work === work.id);
+  if (!Array.isArray(ids)) return list.filter(item => item.work === work.id ||
+    (reviewVersion(plan) && (plan.ledger ?? []).some(entry => entry.works?.includes(work.id) &&
+      entry.annotations?.some(annotation => annotation.copyIds?.includes(item.id)))));
   return ids.flatMap(id => list.find(item => item.id === id) ?? []);
 }
 
@@ -37,7 +42,7 @@ export function copyRows(plan: Plan, items: PoCopy[], kind: 'main' | 'reuse', op
   const headers = [work ? '用途與時機' : '用途', '顯示文案', ...(work ? [] : ['關聯工作卡與時機']),
     ...ports.map(port => PORT_LABEL[port] + ' 翻譯 key')];
   const rows = items.map(item => {
-    const name = '<b>' + esc(item.name) + '</b> ' + copyLink(item, href);
+    const name = '<b>' + esc(item.name) + '</b> ' + (reviewVersion(plan) ? link(href + '#po-' + item.id, esc(item.id) + ' ' + wording(item), {class:'copy-id'}) : copyLink(item, href));
     const when = (owner: Work) => {
       const times = usageTimes(plan, owner, item.id);
       if (!times.length && item.when) times.push(item.when);
@@ -54,11 +59,17 @@ export function copyRows(plan: Plan, items: PoCopy[], kind: 'main' | 'reuse', op
     ).map(owner => link(href + '#' + copyAnchor(item.id, owner), esc(owner.id + ' ' + owner.name)) +
       '<small>' + when(owner) + '</small>').join('')];
     const keys = ports.map(port => {
-      const key = item.keys[port];
+      const state = copyPortState(item,port);
+      const key = state.adopted;
       const label = COPY_CHANGE_LABEL[item.change[port]!] ?? '待確認';
       const pending = !key || (item.keyStatus === 'pending' && plan.po!.ports.every(p => item.keys[p]));
       return esc(label) + (key ? '<div><code>' + esc(key) + '</code></div>' : '') +
-        (pending ? '<small>key 待確認</small>' : '');
+        (pending ? '<small>key 待確認</small>' : '') +
+        (reviewVersion(plan) && work && state.review ? '<div><small>PM 決定　</small>' +
+          reportStatus(COPY_DECISION_LABEL[state.decision],state.decision === 'pending' ? 'pending' : 'info','regular') +
+          (state.keyState !== 'not-applicable' ? '<div><small>新 key　</small>' +
+            (state.newKey ? '<code>'+esc(state.newKey)+'</code>' : reportStatus('待提供','pending','regular')) + '</div>' : '') + '</div>' : '');
+
     });
     return [name + '<small>' + context + '</small>' + note + (warning?.(item.id) ?? ''),
       original + wording(item), ...related, ...keys];
@@ -79,7 +90,9 @@ export function ruleAnnotations(plan: Plan, entry: LedgerEntry, href = '', inter
     });
     const label = '<b>' + annotationLabels[a.mark] + '</b>';
     const quote = (c: PoCopy) => (c.after === null ? '〔文案待確認〕' : '「' + wording(c) + '」') +
-      ' <span class="annotation-link">· ' + copyLink(c, href, '文案 ') + '</span>';
+      ' <span class="annotation-link">· ' + (reviewVersion(plan)
+        ? link(href + '#po-' + c.id, esc(c.id) + ' ' + wording(c), { class: 'copy-id' })
+        : copyLink(c, href, '文案 ')) + '</span>';
     let text = esc(a.text);
     if (a.ruleRef) {
       const { id, title, suffix } = a.ruleRef;

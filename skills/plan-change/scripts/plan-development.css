@@ -456,28 +456,20 @@
   align-items: center;
   gap: var(--s1);
 }
-#development-plan .brief-flow {
-  overflow: visible;
-  margin-block-start: var(--s4);
-}
-#development-plan .brief-flow .dag {
-  width: 100%;
-}
-#development-plan .brief-flow .brief-desc {
-  font-size: calc(var(--small) - 1px);
-  fill: var(--muted);
-  font-weight: var(--normal);
-}
-#development-plan .brief-flow .e {
-  marker-end: url(#brief-flow-arrow);
-}
-#development-plan dialog[id^='brief-note-'] p {
-  margin-block: var(--s3);
-}
 #development-plan .brief-meta {
   display: flex;
   align-items: center;
   gap: var(--s3);
   font-size: var(--small);
   color: var(--muted);
+}
+
+#development-plan .brief .brief-proposal {
+  display: inline-block;
+  margin-block: var(--s1) var(--s2);
+  padding: var(--s1) var(--s2);
+  border: var(--hairline) solid currentColor;
+  border-radius: var(--s1);
+  color: var(--act);
+  font-size: var(--small);
 }

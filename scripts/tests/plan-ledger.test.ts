@@ -348,7 +348,7 @@ test('a review batch uses the complete versioned files, validates only its rules
   assert.ok(errors(copy=>{copy.coverage!.reviewHeadings=[];}).some(i=>i.path==='coverage.reviewHeadings'));
   assert.ok(errors(copy=>{copy.coverage!.reviewHeadings=[{doc,heading:'不存在'}];}).some(i=>i.path.startsWith('coverage.reviewHeadings')));
   assert.ok(errors(copy=>{copy.coverage!.reviewHeadings=[selected,selected];}).some(i=>i.message.includes('重複')));
-  assert.ok(errors(copy=>{copy.ledger![0].references![0].rules=[];}).some(i=>i.path.endsWith('.rules')));
+  assert.deepEqual(errors(copy=>{copy.ledger![0].references![0].rules=[];}), [], '章節層級引用可以省略規則清單');
   assert.ok(errors(copy=>{copy.ledger![0].references![0].rules=[id(3)];}).some(i=>i.message.includes('子章節')));
   assert.ok(errors(copy=>{copy.ledger![0].references![0].why='文'.repeat(61);}).some(i=>i.path.endsWith('.why')));
   assert.ok(errors(copy=>{copy.ledger![0].references=[{doc:linked,heading:'錯誤章節'}];}).some(i=>i.path.includes('references')));
@@ -390,7 +390,9 @@ test('an unmapped input is traceable on the consuming card in both formats', t =
   assert.deepEqual(out.errors,[]);
   for(const f of out.files){
     const body=readFileSync(f,'utf8');
-    assert.match(body,/資料來源待確認[^<]*M1\.status[\s\S]{0,140}#Q1/);
+    const coverage = body.split('\n').find(line => line.includes('M1.status') && line.includes('#Q1'));
+    assert.ok(coverage, '同一筆缺欄記錄指向待確認問題');
+    assert.match(body,/資料來源待確認/);
   }
   p.works[1].resourceReview!.fieldQuestions!['M1.status']='Q999';
   assert.ok(checkPlanData(p,dir).errors.some(e=>e.message.includes('Q999')));
