@@ -1047,7 +1047,98 @@ export function workPoScope(plan: Plan, w: Work) {
     apis,
     notes: po.portNotes.filter((n) => ports.has(n.port) && (n.works ? n.works.includes(w.id) : !reviewVersion(plan) && (!n.screens?.length || touches(n.screens)))),
     scenarios: po.scenarios.filter((x) => touches(x.screens)),
+    /** 這張卡負責實作的資料（model 模組），由 dataNeeds.works 指定 */
+    modelData: po.dataNeeds.filter((d) => d.works?.includes(w.id)),
   };
+}
+
+/** model 卡要實作的 model：資料需求用到的型別，依出現順序去重 */
+function workModels(plan: Plan, data: PoSection['dataNeeds']): PoEntity[] {
+  const ids = [...new Set(data.flatMap(d => d.entities))];
+  const refs = (e: PoEntity) => allFields(e).flatMap(f => [...f.type.matchAll(/(?:enum|ref):(M\d+)/g)].map(m => m[1]));
+  for (let i = 0; i < ids.length; i++) {
+    const e = plan.po!.entities.find(x => x.id === ids[i]);
+    if (e) for (const id of refs(e)) if (!ids.includes(id)) ids.push(id);
+  }
+  return ids.flatMap(id => plan.po!.entities.filter(e => e.id === id));
+}
+
+const TS_TYPE: Record<string, string> = { id: 'string', string: 'string', datetime: 'string', money: 'number', int: 'number', number: 'number', bool: 'boolean' };
+/** 欄位型別寫成 TypeScript；型別名稱沿用 model 的英文代號 */
+function tsType(plan: Plan, type: string): string {
+  const list = type.startsWith('list:');
+  const base = list ? type.slice(5) : type;
+  const ref = base.match(/^(?:enum|ref):(M\d+)$/)?.[1];
+  const name = ref ? plan.po!.entities.find(e => e.id === ref)?.code ?? ref : TS_TYPE[base] ?? base;
+  return list ? name + '[]' : name;
+}
+function tsInterface(plan: Plan, e: PoEntity): string {
+  if (e.kind === 'enum') return 'type ' + e.code + ' = ' + (e.values ?? []).map(v => "'" + v.code + "'").join(' | ') + ';';
+  const line = (f: PoField, cond = '') => '  ' + f.code + (f.required && !cond ? '' : '?') + ': ' + tsType(plan, f.type) + ';' +
+    ' // ' + f.name + (cond ? '（' + cond + '）' : '');
+  return 'interface ' + e.code + ' {\n' + [...(e.fields ?? []).map(f => line(f)),
+    ...(e.variants ?? []).flatMap(v => v.fields.map(f => line(f, '只有 ' + v.when + ' 時')))].join('\n') + '\n}';
+}
+
+/** model 卡的「model 規格」：負責的資料、介面定義與每個欄位在本卡的來源 */
+export function workModelHtml(plan: Plan, w: Work, opts: { inline: Inline; print: boolean }): string {
+  const po = plan.po;
+  if (!po) return '';
+  const data = po.dataNeeds.filter(d => d.works?.includes(w.id));
+  if (!data.length) return '';
+  const { workName, typeText } = lookup(plan);
+  const { p, chip, entRef } = htmlCtx(plan, opts);
+  const dataTable = '<table class="work-model-data"><thead><tr><th>資料</th><th>取得時機</th><th>更新與失效</th><th>取不到時</th><th>用到的 model</th></tr></thead><tbody>' +
+    data.map(d => '<tr><td>' + link('#po-model', '<b>' + esc(d.name) + '</b>') + '<div class="sub">' + p(d.meaning) + '</div></td><td>' +
+      d.timing.map(t => FETCH_LABEL[t]).join('、') + '</td><td>' + p(d.refresh) + '</td><td>' + p(d.onError) + '</td><td>' +
+      d.entities.map(entRef).join('') + '</td></tr>').join('') + '</tbody></table>';
+  const source = (field: PoField, ref: string) => {
+    const rows = fieldSources(plan, field, ref);
+    const mine = rows.filter(r => r.works.includes(w.id));
+    return (mine.length ? mine : rows).map(r => {
+      const owner = mine.length || !r.works.length ? '' : r.works.map(id => link('#' + id, esc(id + ' ' + workName(id)))).join('、') + ' · ';
+      return owner + (r.kind === 'mapped' ? chip(r.api, false) + ' <code>' + esc(r.path) + '</code>' :
+        r.kind === 'candidate' ? '候選 ' + chip(r.api, false) + ' · 待確認' :
+        r.kind === 'local' ? link(r.evidence.href, esc(r.evidence.label)) : '<span class="warn">待確認</span>') +
+        (r.questions?.length ? ' · ' + r.questions.map(id => link('#' + id, esc(id))).join('、') : '');
+    }).join('<br>');
+  };
+  const fieldRow = (e: PoEntity, f: PoField, cond = '') => '<tr><td><code>' + esc(f.code) + '</code> ' + esc(f.name) +
+    (cond ? '<div class="sub">只有 ' + esc(cond) + ' 時</div>' : '') + (f.note ? '<div class="sub">' + p(f.note) + '</div>' : '') +
+    '</td><td><code>' + esc(typeText(f.type)) + '</code></td><td>' + (f.required ? '必填' : '選填') + '</td><td>' + (f.missing ? p(f.missing) : '—') +
+    '</td><td>' + source(f, e.id + '.' + f.code) + '</td></tr>';
+  const models = workModels(plan, data).map(e => '<article class="work-model" data-card-model="' + esc(e.id) + '"><h5>' +
+    link('#po-' + e.id, '<code>' + esc(e.code) + '</code> ' + esc(e.name)) + '</h5><p class="sub">' + p(e.description) + '</p>' +
+    '<pre><code>' + esc(tsInterface(plan, e)) + '</code></pre>' +
+    (e.kind === 'entity' ? '<table><thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>缺值處理</th><th>本卡來源</th></tr></thead><tbody>' +
+      (e.fields ?? []).map(f => fieldRow(e, f)).join('') + (e.variants ?? []).flatMap(v => v.fields.map(f => fieldRow(e, f, v.when))).join('') + '</tbody></table>' :
+      '<p>' + (e.values ?? []).map(v => '<code>' + esc(v.code) + '</code> ' + esc(v.name)).join('、') + '</p>') + '</article>').join('');
+  return '<h4>本卡負責的資料</h4>' + dataTable + '<h4>model 介面與欄位</h4>' + models;
+}
+
+export function workModelMarkdown(plan: Plan, w: Work, planHref = ''): string[] {
+  const po = plan.po;
+  if (!po) return [];
+  const data = po.dataNeeds.filter(d => d.works?.includes(w.id));
+  if (!data.length) return [];
+  const { byId, typeText, workName } = lookup(plan);
+  const out = ['#### model 規格', '', ...mdTable(['資料', '取得時機', '更新與失效', '取不到時', '用到的 model'],
+    data.map(d => [d.name + '：' + d.meaning, d.timing.map(t => FETCH_LABEL[t]).join('、'), d.refresh, d.onError, d.entities.map(id => byId.get(id)?.code ?? id).join('、')]))];
+  for (const e of workModels(plan, data)) {
+    out.push('**`' + e.code + '` ' + e.name + '**　' + e.description, '', '```ts', tsInterface(plan, e), '```', '');
+    if (e.kind !== 'entity') continue;
+    const row = (f: PoField, cond = '') => {
+      const rows = fieldSources(plan, f, e.id + '.' + f.code);
+      const mine = rows.filter(r => r.works.includes(w.id));
+      const src = (mine.length ? mine : rows).map(r => (mine.length || !r.works.length ? '' : r.works.map(id => id + ' ' + workName(id)).join('、') + ' · ') +
+        (r.kind === 'mapped' ? `[API ${r.api}](${planHref}#api-${r.api.slice(1)}) \`${r.path}\`` : r.kind === 'candidate' ? `候選 API ${r.api} · 待確認` :
+          r.kind === 'local' ? r.evidence.label : '待確認')).join('<br>');
+      return ['`' + f.code + '` ' + f.name + (cond ? '（只有 ' + cond + ' 時）' : ''), '`' + typeText(f.type) + '`', f.required ? '必填' : '選填', f.missing ?? '—', src];
+    };
+    out.push(...mdTable(['欄位', '型別', '必填', '缺值處理', '本卡來源'],
+      [...(e.fields ?? []).map(f => row(f)), ...(e.variants ?? []).flatMap(v => v.fields.map(f => row(f, v.when)))]));
+  }
+  return out;
 }
 
 /** Stage membership can prove a card association. A screen match alone is shared context. */

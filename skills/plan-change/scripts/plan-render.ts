@@ -24,7 +24,7 @@ import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL, apiPath, isPlanRelativeFile, isRul
 import { PORT_LABEL, STATE_LABEL, type ApiSnapshots, type ScreenState } from './plan-po.ts';
 import type { DiagramSrc, SharedPart } from './plan-po-render.ts';
 import { SECTION_SPECIAL_REFS, collectTraces, extractHeadings, linkTarget, normQuote, resolveLedger, sectionViews, selectReviewRules, traceAnchor, type TraceUse } from './plan-coverage.ts';
-import { PO_CSS, SHARED_PARTS, crossPortNotes, embeddedPoHtml, apiChip, apiDialog, fieldHelp, poDiagrams, poMarkdown, poPages, poPartMarkdown, poPlanPartMarkdown, poWorkMarkdown, workPoScope, projectWorkPo, workPoSections } from './plan-po-render.ts';
+import { PO_CSS, SHARED_PARTS, crossPortNotes, embeddedPoHtml, apiChip, apiDialog, fieldHelp, poDiagrams, poMarkdown, poPages, poPartMarkdown, poPlanPartMarkdown, poWorkMarkdown, workPoScope, projectWorkPo, workPoSections, workModelHtml, workModelMarkdown } from './plan-po-render.ts';
 export { SHARED_PARTS, poDiagrams };
 export type { DiagramSrc };
 export type { PoDiagram } from './plan-po-render.ts';
@@ -968,7 +968,7 @@ function mdLedgerWork(plan: Plan, w: Work, rows: CardRule[], standalone: boolean
   for (const [peer, names] of card.shared) lines.push(mdLiteral([...names].join('、')) + '的共用規則見 <a href="' +
     esc((standalone ? planHref : '') + '#' + peer) + '">' + literal(workName(plan, peer)) + '</a>。', '');
   lines.push(designNodes(plan,w,card,false,undefined,false));
-  if (includePo) lines.push(workLocalBehavior(plan,w,standalone ? planHref : '',true).html,workResourceTables(plan,w,true,planHref,false,resourceWarnings));
+  if (includePo) lines.push(workLocalBehavior(plan,w,standalone ? planHref : '',true).html,...workModelMarkdown(plan,w,planHref),workResourceTables(plan,w,true,planHref,false,resourceWarnings));
   if (w.keyPoints.length) {
     const point = (i: Item): string => '<li>' + literal(i.text) + ' ' + (i.rules ?? []).map(ruleChip).join(' ') +
       (i.children?.length ? '<ul>' + i.children.map(point).join('') + '</ul>' : '') + '</li>';
@@ -1329,7 +1329,7 @@ ${
         {number:'01',key:'design',title:'設計稿',body:designs.body,foldMeta:modern?'（'+designs.count+' 張圖'+(designs.missing?'，'+designs.missing+' 個節點缺圖':'')+'）'+(designs.description?' '+designs.description:''):undefined},
         {number:'02',key:'flow',title:'關鍵流程與邏輯',body:localBehavior.html+parts.process,foldMeta:modern && scope?'（'+scope.flows.length+' 張流程圖・'+scope.logic.length+' 段邏輯'+(scope.rules.length?'・'+scope.rules.length+' 條共用規則':'')+(localBehavior.count?'・'+localBehavior.count+' 條前端判斷':'')+'）':undefined},
         {number:'03',key:'rules',title:'規則變更',body:bucket('新增與調整',changes,false)+bucket('必須保留',keep,true)+peers},
-        {number:'04',key:'resources',title:'實作資料',body:workResourceTables(plan,w,false,'',print,resourceWarnings)+parts.notes},
+        {number:'04',key:'resources',title:'實作資料',body:workModelHtml(plan,w,{inline,print})+workResourceTables(plan,w,false,'',print,resourceWarnings)+parts.notes},
         {number:'05',key:'checks',title:'驗收與測試',body:acceptance+parts.tests},
       ].filter(s=>s.body);
       const idFor = (key:string) => w.id + '-section-' + key;
@@ -1350,7 +1350,7 @@ ${
       card = '<div class="work-card-v6">'+components.join('\n')+'</div>';
     } else {
       const parts = reviewVersion(plan) && plan.po ? workPoSections(plan, w, projectWorkPo(plan, w), {inline, print}) : undefined;
-      const main = intro + coordination + (parts?.process ?? '') + workResourceTables(plan,w,false,'',print,resourceWarnings) +
+      const main = intro + coordination + (parts?.process ?? '') + (plan.po ? workModelHtml(plan,w,{inline,print}) : '') + workResourceTables(plan,w,false,'',print,resourceWarnings) +
         (parts?.notes ?? '') + acceptance + (parts?.tests ?? '') + sources + sharedPo;
       card = w.figure ? `<div class="card"><div>${main}</div>${htmlFigure(w.figure, `${wp}.figure`)}</div>` : main;
     }

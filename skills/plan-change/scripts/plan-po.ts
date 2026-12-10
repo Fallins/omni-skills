@@ -95,6 +95,8 @@ export interface PoDataNeed {
   refresh: string;
   onError: string;
   limits: string;
+  /** 實作這份資料（model 模組）的工作卡；卡片會帶出用到的 model 介面與欄位 */
+  works?: string[];
 }
 
 export const RULE_OWNERS = ['fe', 'be', 'both'] as const;
@@ -599,6 +601,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     const timing = arr(`${at}.timing`, d?.timing);
     if (!timing.length) err(`${at}.timing`, '至少一種取得時機');
     timing.forEach((t) => oneOf(`${at}.timing`, t, FETCH_TIMING));
+    if (d?.works !== undefined) arr(`${at}.works`, d.works).forEach((x) => !works.has(x) && err(`${at}.works`, `工作卡 ${x} 不存在`));
     if (/(沒有|還沒|尚未|未)定義/.test(d?.onError ?? '')) warn(`${at}.onError`, `「${d.name}」取不到時畫面怎麼辦還沒定；列成待確認問題`, 'data-error-undefined', d.id);
   });
   for (const sc of screensList) if (!dataNeeds.some((d) => d?.screens?.includes(sc?.id))) warn('po.dataNeeds', `畫面「${sc?.name}」沒有任何資料需求`, 'screen-no-data', String(sc?.id));

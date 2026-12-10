@@ -55,3 +55,19 @@ test('a source heading fold on a work card wraps at least two groups so its titl
   assert.ok(order(card(['a'])).some(x => x.text.includes('只有一個分組')));
   assert.deepEqual(order(card(['a', 'b'])), []);
 });
+
+test('a model card lists the data it implements, each model interface and the field sources on this card', async () => {
+  const { poPlan } = await import('./fixtures/po-plan.ts');
+  const { workModelHtml, workModelMarkdown } = await import('../../skills/plan-change/scripts/plan-po-render.ts');
+  const plan = poPlan();
+  const work = plan.works[0];
+  const need = plan.po!.dataNeeds[0];
+  assert.equal(workModelHtml(plan, work, { inline: (t: string) => t, print: false }), '');
+  need.works = [work.id];
+  const html = workModelHtml(plan, work, { inline: (t: string) => t, print: false });
+  const entity = plan.po!.entities.find(e => e.id === need.entities[0])!;
+  assert.match(html, /本卡負責的資料/);
+  assert.ok(html.includes('data-card-model="' + entity.id + '"'));
+  assert.ok(html.includes(entity.kind === 'enum' ? 'type ' + entity.code : 'interface ' + entity.code));
+  assert.ok(workModelMarkdown(plan, work).includes('#### model 規格'));
+});
