@@ -248,9 +248,15 @@ function mdApis(plan: Plan): string[] {
   return ['### API', '', ...mdTable(['代號', '名稱', '路徑', '後端文件'], plan.apis.map((a) => [a.id, a.name, `\`${apiPath(a)}\``, a.spec ? `[開啟](${a.spec})` : '還沒有']))];
 }
 
+/** 新版審閱把欄位對照併入資料模型頁的「欄位來源」；只有還有對不上的缺口時才另出後端對照頁。 */
+export function backendPage(plan: Plan): boolean {
+  const b = plan.po?.backend;
+  return !!b && (!reviewVersion(plan) || !!b.gapDetails?.length || b.gaps.length > 0);
+}
+
 function mdBackend(plan: Plan): string[] {
   const po = plan.po as PoSection;
-  if (!po.backend) return [];
+  if (!po.backend || !backendPage(plan)) return [];
   return [
     '### 後端對照',
     '',
@@ -945,7 +951,7 @@ ${missingKinds.length ? `<p class="gapline">還沒有的情境類別：${missing
     });
   }
 
-  if (po.backend) {
+  if (po.backend && backendPage(plan)) {
     pages.push({
       id: 'po-backend',
       nav: '後端對照',
@@ -1494,12 +1500,21 @@ export function poSubtasks(plan:Plan):[string,string[]][] {
     ...po.flows.filter((x) => x.work === w).map((x) => `流程：${x.name}（時序圖）`),
     ...po.logic.filter((x) => x.work === w).map((x) => `邏輯：${x.name}`),
     ...(w ? po.copy.filter((x) => x.work === w).map((x) => `文案：${x.name}${reviewVersion(plan) ? '「' + (x.after ?? '文案待確認') + '」' : ''}`) : []),
+    // 主責在別張卡、但本卡要照著做的共用規格也列出，各端讀這張子任務就知道要遵守哪些規格。
+    ...(w ? sharedFor(w) : []),
+  ];
+  const owner = (id?: string) => (id ? '（主責 ' + id + '）' : '');
+  const applies = (x: {work?: string; use?: {works?: {id: string}[]}}, w: string) => x.work !== w && !!x.use?.works?.some((u) => u.id === w);
+  const sharedFor = (w: string) => [
+    ...po.rules.filter((x) => applies(x, w)).map((x) => `適用規則：${x.title}${owner(x.work)}`),
+    ...po.flows.filter((x) => applies(x, w)).map((x) => `適用流程：${x.name}${owner(x.work)}`),
+    ...po.logic.filter((x) => applies(x, w)).map((x) => `適用邏輯：${x.name}${owner(x.work)}`),
   ];
   if (reviewVersion(plan)) {
     return [
       ...(po.development ? [['開發計劃', ['開發計畫、里程碑與 Demo 安排', '範圍、決策頁、工作總覽']] as [string, string[]]] : []),
       ...(po.scenarios.length ? [['內部驗收重點', ['驗收重點、測試情境與聯測安排']] as [string, string[]]] : []),
-      ...(po.entities.length || po.dataNeeds.length || po.viewContracts?.length ? [['model／interface', ['資料模型與介面、取得與更新', ...(po.backend ? ['後端對照'] : []), ...byWork(undefined)]] as [string, string[]]] : []),
+      ...(po.entities.length || po.dataNeeds.length || po.viewContracts?.length ? [['model／interface', ['資料模型與介面、取得與更新', ...(backendPage(plan) ? ['後端對照'] : []), ...byWork(undefined)]] as [string, string[]]] : []),
       ...plan.works.map((w): [string, string[]] => [w.id + ' ' + w.name, ['卡片內容', ...byWork(w.id)]]),
       ...(po.development?.demos.length ? [['Demo 議程與會議紀錄', ['展示順序、會前準備、驗證情境', '會後由 PO 補紀錄']] as [string, string[]]] : []),
       ...(plan.questions.length ? [['確認管理', ['待確認題目與狀態']] as [string, string[]]] : []),

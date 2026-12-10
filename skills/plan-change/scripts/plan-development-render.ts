@@ -73,7 +73,12 @@ export function developmentHtml(plan: Plan, image: (src: string) => string,
       return `<li id="brief-ms-${esc(m.id)}" class="mile-row"><div class="mile-id">${esc(m.id)}</div><div class="mile-name"><h4>${esc(m.name)}</h4><p>${esc(m.outcome)}</p>${tasks}</div><div class="mile-done"><span>完成條件</span><p>${esc(m.done)}</p>${m.when ? '<small>' + esc(m.when) + '</small>' : ''}</div><div class="mile-demo">${presented.map((x) => '<span>' + x + '</span>').join('')}</div></li>`;
     })
     .join('');
-  const flow = batchFlow(plan.works, print);
+  const groups = [
+    ...all.map((m) => ({ id: m.id, kind: 'milestone' as const, short: m.id, label: m.id + ' ' + m.name, works: milestoneWorks(plan, m), note: m.outcome + ' 完成條件：' + m.done })),
+    ...b.demos.map((d, i) => ({ id: 'demo-' + (d.id ?? i + 1), kind: 'demo' as const, short: 'Demo ' + (i + 1), label: /^Demo\s*\d/.test(d.name) ? d.name : 'Demo ' + (i + 1) + ' ' + d.name,
+      works: [...new Set(d.covers.flatMap((id) => { const m = ms.get(id); return m ? milestoneWorks(plan, m) : []; }))], note: d.show })),
+  ];
+  const flow = batchFlow(plan.works, print, groups);
   const demoRows = b.demos
     .map((d, i) => {
       const audience = demoAudience(d, plan.po!.ports);

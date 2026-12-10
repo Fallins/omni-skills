@@ -200,7 +200,7 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
     }
     for (const [rule, re] of Object.entries(machine)) {
       // Contract identifiers may legitimately contain words such as 'info' or 'status'.
-      const visible = rule === 'internal-word' ? own.replace(/\b(?:request|response|event|header)(?:\.[A-Za-z_]\w*(?:\[\])?)+/g,'') : own;
+      const visible = rule === 'internal-word' ? own.replace(/\b(?:request|response|event|header|[A-Za-z_]\w*\[\])(?:\.[A-Za-z_]\w*(?:\[\])?)+/g,'') : own;
       if (re.test(visible)) fail(rule, n, own);
     }
     // The receipt can retain a digest. A reader should not have to read it in the main narrative.
@@ -229,6 +229,7 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
             const body=g.children.find(c=>cls(c,'ui-fold-body'));
             if(!body?.children.length || body.children.some(c=>!has(c,'data-source-group')) ||
               has(g,'open')!==Boolean(options.print)) fail('source-group-order',g,'來源章節應包含根分組，且預設收合');
+            else if(body.children.length<2) fail('source-group-order',g,'來源章節只有一個分組時不另包外層，否則標題會重複');
             if(body) visitGroups(body);
             continue;
           }

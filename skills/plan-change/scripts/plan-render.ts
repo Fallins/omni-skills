@@ -850,7 +850,8 @@ function cardChanges(plan: Plan, card: ReturnType<typeof cardProjection>, keep: 
     const parent=g.parents.at(-1) ?? '';
     branch.set(parent,[...(branch.get(parent) ?? []),g]);
   }
-  const renderGroup = (group:ReviewGroup):string => {
+  // inScope：外層已用來源標題包起來，分組不再重複寫出這個標題
+  const renderGroup = (group:ReviewGroup, inScope=false):string => {
     const section = group.rows.flatMap(r => byRule.has(r.id) ? [byRule.get(r.id)!] : []);
 
     const compare = !markdown || (!keep && !!plan.works.find(w=>w.id===card.workId)?.resourceReview);
@@ -891,9 +892,10 @@ function cardChanges(plan: Plan, card: ReturnType<typeof cardProjection>, keep: 
     if (modern) {
       const desc = new Set(group.descendants.filter(r=>byRule.has(r.id)).map(r=>r.id));
       const children = branch.get(group.id) ?? [];
-      return reportFold(title,media+table+
-        (children.length ? '<div data-card-rule-children>'+children.map(renderGroup).join('')+'</div>' : ''),
-        {kind:'rule-group',meta:'（'+desc.size+' 條）'+(!group.parents.length && title!==first.heading?' '+first.heading:''),open:print,
+      // 外層已寫出來源標題時，直接屬於該節的規則改稱「本節規則」
+      return reportFold(inScope && title===first.heading ? '本節規則' : title,media+table+
+        (children.length ? '<div data-card-rule-children>'+children.map(g=>renderGroup(g)).join('')+'</div>' : ''),
+        {kind:'rule-group',meta:'（'+desc.size+' 條）'+(!inScope && !group.parents.length && title!==first.heading?' '+first.heading:''),open:print,
           id:'card-'+card.workId+'-'+(keep?'keep-':'change-')+group.id,
           source:{id:group.id,parent:group.parents.at(-1) ?? ''}});
     }
@@ -911,13 +913,15 @@ function cardChanges(plan: Plan, card: ReturnType<typeof cardProjection>, keep: 
   }
   const scoped = modern && roots.length>=12 &&
     new Set(runs.map(({doc,heading})=>JSON.stringify([doc,heading]))).size>=2;
+  // 只有一個分組的來源章節不另包外層，否則外層與分組會是同一個標題
   const tree = scoped ? runs.map(({heading,groups})=>{
+    if (groups.length===1) return renderGroup(groups[0]);
     const count=new Set(groups.flatMap(g=>g.descendants.filter(r=>byRule.has(r.id)).map(r=>r.id))).size;
-    return reportFold(heading,groups.map(renderGroup).join(''),
+    return reportFold(heading,groups.map(g=>renderGroup(g,true)).join(''),
       {kind:'rule-scope',meta:'（'+count+' 條）',open:print});
-  }).join('') : modern ? roots.map(renderGroup).join('') : '';
+  }).join('') : modern ? roots.map(g=>renderGroup(g)).join('') : '';
   return modern ? '<div data-card-rule-tree data-source-order="'+ordered.map(g=>esc(g.id)).join(' ')+'">'+tree+'</div>'
-    : sourceList(ordered,ordered.map(renderGroup).join(''));
+    : sourceList(ordered,ordered.map(g=>renderGroup(g)).join(''));
 
 }
 

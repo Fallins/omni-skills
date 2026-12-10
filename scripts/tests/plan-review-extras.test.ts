@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { renderBatchFlow } from '../../skills/plan-change/scripts/plan-batch-flow.ts';
+import { backendPage, poSubtasks } from '../../skills/plan-change/scripts/plan-po-render.ts';
+import { poPlan } from './fixtures/po-plan.ts';
+
+test('new review format folds field mappings into the model page and keeps the backend page only for open gaps', () => {
+  const plan = poPlan();
+  assert.equal(backendPage(plan), true, 'legacy format keeps the page');
+  plan.po!.presentationVersion = 1;
+  assert.equal(backendPage(plan), true, 'an open gap still needs the page');
+  plan.po!.backend!.gaps = [];
+  assert.equal(backendPage(plan), false);
+  const model = poSubtasks(plan).find(([name]) => name === 'model／interface');
+  assert.ok(model && !model[1].includes('後端對照'));
+});
+
+test('a work subtask lists shared specs it must follow even when another card owns them', () => {
+  const plan = poPlan();
+  const second = { ...structuredClone(plan.works[0]), id: 'T9', name: '第二張卡' };
+  plan.works.push(second);
+  plan.po!.rules[0].use = { works: [{ id: 'T9', scope: '按鈕也照這條判斷' }] };
+  const items = poSubtasks(plan).find(([name]) => name === 'T9 第二張卡')![1];
+  assert.ok(items.includes('適用規則：按鈕狀態（主責 T1）'));
+  const owner = poSubtasks(plan).find(([name]) => name.startsWith('T1 '))![1];
+  assert.ok(owner.includes('規則：按鈕狀態') && !owner.some((x) => x.startsWith('適用規則')));
+});
+
+test('the batch flow offers milestone and Demo views that keep only their cards', () => {
+  const nodes = [
+    { id: 'T1', name: '資料', stars: 3 as const, dependsOn: [] },
+    { id: 'T2', name: '畫面', stars: 3 as const, dependsOn: [{ id: 'T1', note: '資料' }] },
+  ];
+  const groups = [
+    { id: 'M1', kind: 'milestone' as const, short: 'M1', label: 'M1 資料層', works: ['T1', 'T404'] },
+    { id: 'M2', kind: 'milestone' as const, short: 'M2', label: 'M2 空的', works: ['T404'] },
+    { id: 'demo-1', kind: 'demo' as const, short: 'Demo 1', label: 'Demo 1 全部', works: ['T1', 'T2'] },
+  ];
+  const html = renderBatchFlow(nodes, { id: 'f', stars: false, groups });
+  assert.match(html, /<div class="bf-views" role="group"[^>]*><span>檢視<\/span><button type="button" data-view="" aria-pressed="true" data-ui="filter">全部（2）<\/button>/);
+  assert.match(html, /data-view="M1" title="M1 資料層" aria-pressed="false" data-ui="filter">M1（1）<\/button><i aria-hidden="true"><\/i><button type="button" data-view="demo-1"/);
+  assert.doesNotMatch(html, /data-view="M2"/, 'a view with no known card is dropped');
+  assert.match(html, /"groups":\[\{"id":"M1","kind":"milestone","short":"M1","label":"M1 資料層","works":\["T1"\]\}/);
+  assert.doesNotMatch(renderBatchFlow(nodes, { id: 'f', stars: false, groups, print: true }), /bf-views/);
+  assert.doesNotMatch(renderBatchFlow(nodes, { id: 'f', stars: false }), /bf-views/);
+});
+
+test('a source heading fold on a work card wraps at least two groups so its title is not repeated (render names direct rules 本節規則)', async () => {
+  const { uiCheck } = await import('../../skills/plan-change/scripts/plan-ui-check.ts');
+  const group = (id: string) => '<section data-source-group="' + id + '" data-source-parent=""></section>';
+  const card = (ids: string[]) => '<section data-page="work"><div data-card-rule-tree data-source-order="' + ids.join(' ') + '">' +
+    '<details class="po-report-fold" data-report-fold="rule-scope"><summary>通則 › 1-a. 判斷方式</summary><div class="ui-fold-body">' +
+    ids.map(group).join('') + '</div></details></div></section>';
+  const order = (html: string) => uiCheck(html).filter(x => x.rule === 'source-group-order');
+  assert.ok(order(card(['a'])).some(x => x.text.includes('只有一個分組')));
+  assert.deepEqual(order(card(['a', 'b'])), []);
+});

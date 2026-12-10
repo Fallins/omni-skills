@@ -4,9 +4,11 @@
  * 開發計畫與工作總覽共用同一套版面，只差卡片是否顯示星級。版面用 CSS grid，不靠腳本量寬度重排。
  */
 import { circled, computeFinishStages, computeStages, orderColumns, STAGE_COLORS, type GraphNode } from './plan-graph.ts';
-import { escapeUi as esc } from './plan-ui.ts';
+import { escapeUi as esc, filterButton } from './plan-ui.ts';
 
 export type FlowWork = GraphNode & { summary?: string };
+/** 可切換的檢視：一個里程碑或一場 Demo 涵蓋的工作卡。 */
+export type FlowGroup = { id: string; kind: 'milestone' | 'demo'; short: string; label: string; works: string[]; note?: string };
 
 /** 圖的讀法：兩處說明入口共用。 */
 export const FLOW_TIPS = [
@@ -68,13 +70,19 @@ a.bf-card:focus-visible{outline:2px solid var(--flow-up);outline-offset:1px}
 .bf-panel label{display:flex;gap:var(--s1h);align-items:center;margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line);font-size:12.5px;cursor:pointer}
 .bf-tools{display:flex;justify-content:space-between;gap:var(--s2);margin-top:var(--s3);font-size:12.5px}
 .bf-close{border:0;background:none;color:var(--muted);cursor:pointer;font:inherit;padding:0}
+.bf-views{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s1h);margin:0 0 var(--s3);font-size:12.5px}
+.bf-views>span{color:var(--muted);margin-right:var(--s1)}
+.bf-views i{width:1px;align-self:stretch;background:var(--line);margin:0 var(--s1)}
+.bf-flow.group a.bf-card:not(.in),.bf-flow.group .bf-batch.out{display:none}
+.bf-flow.group.pin a.bf-card.up,.bf-flow.group.pin a.bf-card.down{display:block}
+.bf-flow.group.pin .bf-batch.out:has(.up,.down){display:block}
 @container (max-width:760px){.bf-layout{grid-template-columns:1fr}.bf-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
 .bf-panel{position:fixed;left:var(--s2);right:var(--s2);bottom:var(--s2);top:auto;max-height:45vh;z-index:20;box-shadow:0 -6px 24px color-mix(in srgb,var(--ink) 18%,transparent)}.bf-panel.idle{display:none}}
 @media print{.bf-layout{grid-template-columns:1fr}.bf-panel{display:none}.bf-flow.focus a.bf-card{opacity:1}}
 `;
 
 /** 產生分批流程圖。id 要在頁面內唯一；stars 決定卡片是否顯示星級；print 時不輸出說明欄與互動資料。 */
-export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: boolean; print?: boolean }): string {
+export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: boolean; print?: boolean; groups?: FlowGroup[] }): string {
   const stages = computeStages(works);
   const finishes = computeFinishStages(works);
   const byId = new Map(works.map((w) => [w.id, w]));
@@ -116,7 +124,15 @@ export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: bo
     `<span>${chip('T9', 'part', '')}只等對方先交一部分</span>` +
     `<span>${chip('T23', 'later', '')}可先開工，接真實資料時才要</span>` +
     '<span>完成③：最早第 3 批才算完成</span></div>';
+  const groups = (opts.groups ?? []).map((g) => ({ ...g, works: g.works.filter((id) => byId.has(id)) })).filter((g) => g.works.length);
+  const views = groups.length && !opts.print
+    ? '<div class="bf-views" role="group" aria-label="依里程碑或 Demo 檢視"><span>檢視</span>' +
+      filterButton('全部', works.length, true, { 'data-view': '' }) +
+      groups.map((g, i) => (i && g.kind !== groups[i - 1].kind ? '<i aria-hidden="true"></i>' : '') +
+        filterButton(g.short, g.works.length, false, { 'data-view': g.id, title: g.label })).join('') + '</div>'
+    : '';
   const data = {
+    groups,
     colors: STAGE_COLORS,
     works: works.map((w) => ({
       id: w.id,
@@ -129,7 +145,7 @@ export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: bo
   };
   const json = JSON.stringify(data).replace(/</g, '\\u003c');
   return (
-    `<div class="bf" id="${esc(opts.id)}"${opts.print ? '' : ' data-bf'}>${legend}<div class="bf-layout"><div class="bf-flow">${batches.join('')}</div>` +
+    `<div class="bf" id="${esc(opts.id)}"${opts.print ? '' : ' data-bf'}>${views}${legend}<div class="bf-layout"><div class="bf-flow">${batches.join('')}</div>` +
     (opts.print ? '' : `<aside class="bf-panel idle" aria-live="polite" aria-label="分批流程圖說明"></aside>`) +
     '</div>' +
     (opts.print ? '' : `<script type="application/json" class="bf-data">${json}</script>`) +
@@ -144,7 +160,9 @@ export function bindBatchFlows(): void {
   const kindText: Record<string, string> = { hard: '開工前要等完成', part: '只等一部分', later: '串接時才要' };
   const esc = (s: string) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   for (const root of Array.from(document.querySelectorAll<HTMLElement>('[data-bf]'))) {
-    const data = JSON.parse(root.querySelector('.bf-data')!.textContent!) as { colors: string[]; works: Work[] };
+    type Group = { id: string; kind: string; label: string; works: string[]; note?: string };
+    const data = JSON.parse(root.querySelector('.bf-data')!.textContent!) as { colors: string[]; works: Work[]; groups?: Group[] };
+    let view: Group | null = null;
     const flow = root.querySelector<HTMLElement>('.bf-flow')!;
     const panel = root.querySelector<HTMLElement>('.bf-panel')!;
     const byId = new Map(data.works.map((w) => [w.id, w]));
@@ -158,6 +176,19 @@ export function bindBatchFlows(): void {
     let only = false;
     const idle = () => {
       panel.classList.add('idle');
+      if (view) {
+        const v = view;
+        const stagesIn = [...new Set(v.works.map((id) => byId.get(id)!.stage))].sort((a, b) => a - b);
+        panel.classList.remove('idle');
+        panel.innerHTML =
+          '<h4>' + esc(v.label) + '</h4><div class="bf-sub">' + v.works.length + ' 張工作卡 · 分在第 ' + stagesIn.join('、') + ' 批</div>' +
+          (v.note ? '<div>' + esc(v.note) + '</div>' : '') +
+          '<h5>工作卡</h5><ul>' + [...v.works].sort((a, b) => byId.get(a)!.stage - byId.get(b)!.stage || num(a) - num(b)).map((id) => {
+            const w = byId.get(id)!;
+            return '<li><button type="button" data-go="' + esc(id) + '" style="--c:' + color(w.stage) + '"><span class="bf-bt">第 ' + w.stage + ' 批</span><span>' + esc(id + ' ' + w.name) + '</span></button></li>';
+          }).join('') + '</ul><div class="bf-tools"><span class="bf-hint">滑過或點卡片看依賴</span><button type="button" class="bf-close" data-view-clear>看全部 ✕</button></div>';
+        return;
+      }
       panel.innerHTML =
         '<h4>怎麼看</h4><div class="bf-hint">滑過卡片先看，點一下固定；固定後可只顯示相關的卡。</div><h5>各批</h5><ul>' +
         Array.from({ length: count }, (_, i) => {
@@ -185,11 +216,14 @@ export function bindBatchFlows(): void {
         el.removeAttribute('data-rel');
       }
       if (!id) {
-        flow.classList.remove('focus', 'only');
+        flow.classList.remove('focus', 'only', 'pin');
         for (const b of Array.from(flow.querySelectorAll('.bf-batch'))) b.classList.remove('empty');
+        applyView();
         idle();
         return;
       }
+      // 檢視某里程碑時，固定一張卡後，它在其他組的前置與後續卡也放出來
+      flow.classList.toggle('pin', pinned === id);
       const w = byId.get(id)!;
       const down = kids.get(id)!;
       flow.classList.add('focus');
@@ -215,6 +249,29 @@ export function bindBatchFlows(): void {
         '<div class="bf-tools"><a href="#' + esc(w.id) + '" data-open>開工作卡 →</a>' + (pinned ? '<button type="button" class="bf-close" data-close>取消固定 ✕</button>' : '<span class="bf-hint">點卡片可固定</span>') + '</div>' +
         (pinned ? '<label><input type="checkbox" data-only' + (only ? ' checked' : '') + '> 只顯示相關的卡</label>' : '');
     };
+    const applyView = () => {
+      const ids = new Set(view?.works ?? []);
+      flow.classList.toggle('group', !!view);
+      for (const el of Array.from(flow.querySelectorAll<HTMLElement>('a.bf-card'))) el.classList.toggle('in', ids.has(el.dataset.id!));
+      for (const b of Array.from(flow.querySelectorAll<HTMLElement>('.bf-batch'))) {
+        b.classList.toggle('out', !!view && !b.querySelector('a.bf-card.in'));
+        // 批次標題的張數跟著檢視：只看某組時寫「本組幾張／全批幾張」
+        const count = b.querySelector<HTMLElement>('.bf-head > span')!;
+        count.dataset.all ??= count.textContent!;
+        count.textContent = view ? b.querySelectorAll('a.bf-card.in').length + '／' + count.dataset.all : count.dataset.all;
+      }
+    };
+    const pick = (id: string) => {
+      view = (data.groups ?? []).find((g) => g.id === id) ?? null;
+      for (const b of Array.from(root.querySelectorAll<HTMLElement>('[data-view]'))) b.setAttribute('aria-pressed', String((b.dataset.view || null) === (view?.id ?? null)));
+      pinned = null;
+      only = false;
+      show(null);
+    };
+    root.querySelector('.bf-views')?.addEventListener('click', (e) => {
+      const b = (e.target as Element).closest<HTMLElement>('[data-view]');
+      if (b) pick(b.dataset.view!);
+    });
     const pin = (id: string | null) => {
       pinned = id;
       show(id);
@@ -243,6 +300,7 @@ export function bindBatchFlows(): void {
     });
     panel.addEventListener('click', (e) => {
       const t = e.target as Element;
+      if (t.closest('[data-view-clear]')) return pick('');
       if (t.closest('[data-close]')) return pin(null);
       if (t.closest('[data-open]')) {
         only = false;

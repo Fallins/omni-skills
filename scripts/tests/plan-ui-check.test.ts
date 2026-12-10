@@ -35,6 +35,7 @@ const tests: [string, string, string][] = [
   ['uuid', 'cfb8ac82-d755-48cb-82f3-48613dcdc351', '來源'],
   ['internal-word', '狀態 same', '狀態' + statusMark('same')],
   ['internal-word', 'response.items[].info.value 的狀態是 same', '未驗證 response.items[].info.value'],
+  ['internal-word', 'question 欄位', '<code>events[].markets[].question</code>'],
   ['status-label', '<span class="ui-status" data-status="info">背景</span>', statusMark('info')],
   ['fold-count', '<details><summary>來源</summary></details>', foldGroup('來源（2 筆）', '資料')],
   [
