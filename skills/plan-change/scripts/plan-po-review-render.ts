@@ -7,7 +7,7 @@ import { ACTOR_LABEL, EVIDENCE_LABEL, FETCH_LABEL, PORT_LABEL, SCENARIO_KIND_LAB
 import type { Port, PoCopy, PoSection } from './plan-po.ts';
 import type { FlowBranch, LogicType, ReviewLinks, ViewContract } from './plan-po-review.ts';
 import { internalReviewScenarios, scenarioWorks } from './plan-po-review.ts';
-import { escapeUi as esc, link, thumbnail } from './plan-ui.ts';
+import { escapeUi as esc, link } from './plan-ui.ts';
 
 import { REPORT_UI_CSS, reportHeading, reportStatus, reportReference, reportReferences, reportNotice, reportTable as table } from './plan-report-ui.ts';
 
@@ -268,28 +268,6 @@ function modelDesigns(plan: Plan, screen: string, works: string[], manifest: rea
   );
 }
 
-function modelDesignHtml(plan: Plan, screen: string, works: string[], media?: ModelMedia) {
-  const designs = modelDesigns(plan, screen, works, media?.manifest ?? []);
-  const seen = new Set<string>();
-  const missing = [];
-  const shots = [];
-  for (const {node, images} of designs) {
-    let found = false;
-    for (const image of images) {
-      const src = media?.image?.(image.file, true);
-      if (!src) continue;
-      found = true;
-      if (seen.has(image.file)) continue;
-      seen.add(image.file);
-      shots.push(thumbnail(shots.length, '<img src="' + esc(src) + '" alt="' + esc(image.screen) + '" loading="lazy">',
-        DEVICE_LABEL[image.device] + ' · ' + image.screen));
-    }
-    if (!found) missing.push(link(node.url, 'Figma ' + node.nodeId));
-  }
-  return (shots.length ? '<figure class="gallery model-design">' + shots.join('') + '</figure>' : '') +
-    (missing.length ? '<p>未附可預覽的設計圖 · ' + missing.join('、') + '</p>' : !shots.length ? '<p>未附此畫面的設計圖。</p>' : '');
-}
-
 function viewWiring(plan: Plan, view: ViewContract, chip: ApiChip): string {
   const verified = new Set(view.sources.filter(s => s.status === 'verified' && s.api).map(s => s.api!));
   const mappings = (plan.po?.backend?.mappings ?? []).filter(m =>
@@ -341,38 +319,28 @@ function viewWiring(plan: Plan, view: ViewContract, chip: ApiChip): string {
     ((view.logic ?? []).length ? '<p>' + view.logic!.map(poLink).join('、') + '</p>' : '') + '</div></div>';
 }
 
-export function modelHtml(plan: Plan, prefix: string, chip: ApiChip, models: string,
+/** 有 viewContracts 的畫面：元件介面、欄位依據、來源 → 值 → 元件 props 的對照，以及時序 */
+export function screenViewsHtml(plan: Plan, screen: string, prefix: string, chip: ApiChip,
   flowDiagram?: (id: string, location: string) => string, media?: ModelMedia): string {
-  const { screens, viewData, shared, unassigned } = viewLayout(plan.po!);
-  const data = (d: DataNeed) =>
-    '<div class="po-review-card" id="' + prefix + d.id + '"><b>' + esc(d.id + ' ' + d.name) + '</b>' +
-    text(d.meaning) + text(d.timing.map(t => FETCH_LABEL[t]).join('、')) +
-    text('更新與失效　' + d.refresh) + text('失敗處理　' + d.onError) + text('限制　' + d.limits) + '</div>';
-  const jump = (id: string) => '<p>' + anchor(prefix + id, '資料與更新 ' + id) + '</p>';
-  const sections = screens.map(({screen, views, needs, links}) =>
-    '<section class="po-review-card" id="' + prefix + 'screen-' + screen.id + '"><h3>' + esc(screen.name) + '</h3>' +
-    (!views.length ? modelDesignHtml(plan, screen.id, [], media) : '') +
-    views.map(view => {
-      const owned = viewData.get(view.id) ?? [];
-      const sources = viewFieldSources(view);
-      return '<section class="po-pilot-view" id="' + esc(prefix + view.id) + '">' + reportHeading(view.name,4,'step') +
-        '<p class="po-pilot-workrefs">' + view.works.map(id => work(plan, id)).join('、') + '</p>' +
-        '<div class="po-pilot-intro"><div class="po-pilot-shot">' + modelDesignHtml(plan, screen.id, view.works, media) + '</div>' +
-        '<div>' + block(viewDefinition(view, true)) +
-        (sources.length ? '<p class="po-pilot-basis">欄位依據　' + sources.map(s => code(s.name) + ' ← ' + (models ? anchor(prefix + s.basis.split('.')[0],s.basis) : code(s.basis))).join('、') + '</p>' : '') +
-        '</div></div>' + viewWiring(plan, view, chip) + (view.data.length || view.flow ? '<h4>取資料與更新</h4>' +
-          (view.flow ? '<p>流程時序　' + poLink(view.flow) + '</p>' + (flowDiagram?.(view.flow, prefix + view.id) ?? '') : '') +
-          view.data.map(id => {
-            const own = owned.find(d => d.id === id);
-            return own ? data(own) : jump(id);
-          }).join('') : '') + '</section>';
-    }).join('') +
-    (needs.length || links.length ? '<h4>畫面資料的取得與更新</h4>' + needs.map(data).join('') + links.map(d => jump(d.id)).join('') : '') +
-    '</section>');
-  return '<div class="po-pilot po-pilot-model"><span id="' + prefix + 'data"></span>' + sections.join('') +
-    (shared.length ? '<h3>共用資料的取得與更新</h3>' + shared.map(data).join('') : '') +
-    (unassigned.length ? '<h3>畫面歸屬待核對</h3>' + unassigned.map(data).join('') : '') +
-    (models ? '<h3>共用資料定義</h3>' + models : '') + '</div>';
+  void media;
+  return (plan.po!.viewContracts ?? []).filter(view => view.screen === screen).map(view => {
+    const sources = viewFieldSources(view);
+    return '<section class="po-pilot-view" id="' + esc(prefix + view.id) + '">' + reportHeading(view.name,4,'step') +
+      '<p class="po-pilot-workrefs">' + view.works.map(id => work(plan, id)).join('、') + '</p>' + block(viewDefinition(view, true)) +
+      (sources.length ? '<p class="po-pilot-basis">欄位依據　' + sources.map(s => code(s.name) + ' ← ' + anchor(prefix + s.basis.split('.')[0], s.basis)).join('、') + '</p>' : '') +
+      viewWiring(plan, view, chip) +
+      (view.flow ? '<p>流程時序　' + poLink(view.flow) + '</p>' + (flowDiagram?.(view.flow, prefix + view.id) ?? '') : '') + '</section>';
+  }).join('');
+}
+
+/** 新版資料模型頁的 Markdown 只補 viewContracts 的元件對照；畫面、資料與型別由 plan-po-model.ts 輸出 */
+export function screenViewsMarkdown(plan: Plan, prefix: string): string[] {
+  return (plan.po!.viewContracts ?? []).flatMap(view => [
+    '<a id="' + prefix + view.id + '"></a>', '', '##### ' + view.name, '', ...mdTsIllustration(viewDefinition(view)),
+    ...viewFieldSources(view).map(s => '- 欄位依據 · `' + s.name + '` ← `' + s.basis + '`'), '',
+    '**前端 model 示例**', '', '~~~json', JSON.stringify(view.example, null, 2), '~~~', '', view.transform, '',
+    '**接收元件與 props**', '', ...view.components.map(c => '- ' + c.name + ' · ' + Object.entries(c.props).map(([p,f]) => p + ' ← ' + f).join('、')), '',
+  ]);
 }
 
 export function modelMarkdown(plan: Plan, prefix: string, manifest: readonly ImageEntry[] = []): string[] {

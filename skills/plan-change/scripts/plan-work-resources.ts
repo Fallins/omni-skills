@@ -1,5 +1,5 @@
 import {contractFields} from './plan-contract-fields.ts';
-import {allFields, type ApiSnapshots} from './plan-po.ts';
+import {allFields, nonApiEntities, type ApiSnapshots} from './plan-po.ts';
 import { readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { extractHeadings, resolveLedger } from './plan-coverage.ts';
@@ -181,8 +181,10 @@ export function checkWorkResources(plan: Plan, rules: SpecRule[], dir: string, w
     for (const [field, rule] of Object.entries(locals))
       if (!inputs.has(field) || !ownRules.some(r => r.id === rule && resolved.get(rule)?.now?.evidence.length))
         issues.push({path:at+'.localInputs',message:work.id+' '+field+' 缺少本卡的本機取值規則與程式證據 '+rule});
+    const offline = nonApiEntities(plan.po);
     for (const field of missing) {
       const [entityId, code] = field.split('.');
+      if (offline.has(entityId)) continue;
       const entity = plan.po.entities.find(e => e.id === entityId);
       const name = entity && allFields(entity).find(f => f.code === code)?.name;
       warnings.push({path:at,code:'work-input-unverified',subject:work.id+':'+field,

@@ -362,7 +362,12 @@ JS
 - 各端注意事項適用整頁時 `screens` 留空；列了全部畫面會給警告。
 - 前提、畫面（每個畫面在每一端要開發、只驗收或不適用；不適用要寫原因）。
 - 資料模型：依畫面需要自己定欄位與型別，不等後端文件；選填欄位要寫缺值怎麼處理。型別寫 `int`、`enum:M3`、`ref:M2`、`list:ref:M2` 這種格式。
-- 畫面需要的資料：取得時機、更新與失效、取不到時怎麼辦、限制。
+- 畫面需要的資料：取得時機、更新與失效、取不到時怎麼辦、限制。可再補：
+  - `plain`：一句白話說明這份資料是什麼、拿來做什麼，不寫 model 名稱或接口路徑；新版審閱頁中，用在兩個以上畫面的資料沒寫會給警告。
+  - `example`：一個具體例子，寫畫面上會看到的情況。
+  - `fields`：明確列出用到的欄位（`M3.code`）；沒列時由欄位的 `screens` 推算，頁面會標成推算。
+  - `origin`：`api`（預設，後端接口）、`frontend`（前端狀態，不呼叫接口）、`platform`（沿用平台既有資料）。只被 `frontend`／`platform` 資料用到的型別，不再要求對後端欄位。
+  - `apis`：這份資料用到的接口。有填時，欄位來源只採這些接口的對照，沒有欄位對照的接口另列。
 - 規則（要有例子，可附決策表）、流程（步驟與失敗處理）、邏輯（中文步驟、例子、中立 pseudocode）。歸某張工作卡的填 `work`，會出現在那張卡；不填代表多張卡共用。
 - 各端注意事項、文案與翻譯 key、共用測試情境、階段與驗收證據、Demo 議程、後端對照。
 
@@ -503,6 +508,7 @@ PO 工作卡須填 `resourceReview.translations`（文案 ID 陣列，包含跨�
 | `po.rules / flows / logic[].use` | `rules` 是精確規格列，`works` 為卡片 ID 及用途範圍，`sharedRules` 指已定義的 B。主責仍使用 `work`。流程 `branches` 表達條件分支。 |
 | `po.rules / logic[].illustrationTs` | TypeScript 示意，固定 renderer 轉義及高亮。邏輯原有 `code` 的中立偽碼限制照舊。型別來源及對應證據由 `typeContract` 記錄，API 直接值、前端推導及待確認分開。 |
 | `po.copy[].review[port]` | 在原計畫 key 之外保留現行、候選、判為不適用的 key，以及建議、PM 決策、用途、語系、依據和影響。新版有文案時，render 同時輸出 `<plan stem>-translation-review.csv`，每個 K × 適用端一列，附原計畫 SHA256。 |
+| 資料模型與介面頁 | 依序為畫面索引、各畫面的資料（全部縮圖排成格狀，下附資料表：畫面上的欄位、從哪裡來、何時取得與更新、取不到時）、資料說明（白話、舉例、來源 → model → 畫面）、型別參考（TypeScript）與附錄（型別關係圖、全欄位來源總表，預設收合）。開發導讀只放摘要與連結。 |
 | `po.backend.gapDetails` | 功能、已知和等待事項、工作卡、API 操作、Q。暫定 API 仍引用同一操作。尚無操作時 `apis:[]`，需要正式 API 的卡片可用 `resourceReview.apis: {pending:true,reason,question}`。 |
 | `po.development.demos` | 共用場次 ID；新版全案恰有一筆 `pre-release` 對外場，涵蓋所有交付里程碑。額外場填 `interim` 及理由。日期、準備、X 議程與既有 PO 紀錄保存在場次。 |
 

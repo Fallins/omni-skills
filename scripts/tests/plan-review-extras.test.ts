@@ -71,3 +71,40 @@ test('a model card lists the data it implements, each model interface and the fi
   assert.ok(html.includes(entity.kind === 'enum' ? 'type ' + entity.code : 'interface ' + entity.code));
   assert.ok(workModelMarkdown(plan, work).includes('#### model 規格'));
 });
+
+test('the model page puts each screen\'s data, field sources, timing and failure handling together, with plain notes and examples', async () => {
+  const { poPlan } = await import('./fixtures/po-plan.ts');
+  const { modelPageHtml, modelPageMarkdown } = await import('../../skills/plan-change/scripts/plan-po-model.ts');
+  const plan = poPlan();
+  const po = plan.po!;
+  po.presentationVersion = 1;
+  Object.assign(po.dataNeeds[0], { plain: '簽到頁上每一天的狀態與獎勵。', example: '第三天簽到後，第三格變成已簽並顯示獎勵。', fields: ['M1.day', 'M1.status'], apis: ['#1', '#2'] });
+  Object.assign(po.dataNeeds[1], { plain: '彈窗顯示這次拿到多少。', origin: 'frontend' });
+  const html = modelPageHtml(plan, { prefix: 'po-', chip: (id: string) => '<b data-chip="' + id + '">' + id + '</b>', p: (t: string) => t });
+  const screen = html.slice(html.indexOf('id="po-screen-S1"'), html.indexOf('</section>', html.indexOf('id="po-screen-S1"')));
+  assert.ok(screen.includes('簽到頁上每一天的狀態與獎勵。'), 'plain note on the screen card');
+  assert.ok(screen.includes('data-chip="#1"') && screen.includes('<code>list[].dayIndex</code>'), 'field source on the screen card');
+  assert.ok(screen.includes('另用 <b data-chip="#2">'), 'an API without field mappings is listed once');
+  assert.match(screen, /待確認：[^<]*狀態/);
+  const popup = html.slice(html.indexOf('id="po-D2"'));
+  assert.ok(popup.includes('前端狀態，不呼叫接口'));
+  assert.ok(html.includes('<b>舉例</b>　第三天簽到後'));
+  assert.ok(html.includes('interface ') && html.indexOf('附錄：') > html.indexOf('型別參考'));
+  assert.ok(!html.slice(0, html.indexOf('附錄：')).includes('<details'));
+  const md = modelPageMarkdown(plan, 'po-').join('\n');
+  assert.ok(md.includes('> 舉例：第三天簽到後') && md.includes('前端狀態，不呼叫接口'));
+});
+
+test('data need validation checks the new fields and skips backend mapping for frontend or platform data', async () => {
+  const { poPlan } = await import('./fixtures/po-plan.ts');
+  const { checkPo } = await import('../../skills/plan-change/scripts/plan-po.ts');
+  const plan = poPlan();
+  Object.assign(plan.po!.dataNeeds[0], { fields: ['M1.nope', 'M2.amount'], origin: 'cloud', apis: ['#9'], plain: '用 checkin.model 取資料' });
+  const { errors } = checkPo(plan as never);
+  const messages = errors.map(e => e.path + ' ' + e.message).join('\n');
+  for (const text of ['欄位 M1.nope 不存在', '欄位 M2.amount 的模型不在 entities', '接口 #9 不存在', '白話說明不要寫模組名稱', 'origin']) assert.ok(messages.includes(text), text);
+  const clean = poPlan();
+  clean.po!.dataNeeds[1].origin = 'frontend';
+  const unmapped = checkPo(clean as never).warnings.filter(w => w.code === 'backend-unmapped').map(w => w.subject);
+  assert.ok(!unmapped.some(s => s?.startsWith('M2.')), 'M2 only appears in frontend data');
+});

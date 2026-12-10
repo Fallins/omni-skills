@@ -324,7 +324,9 @@ test('reviewers can read the decisions, scope and guide immediately and look up 
   for (const id of ['po-model', 'po-data', 'po-logic']) {
     const page = htmlPage(html, id);
     assert.match(page, /aria-controls=/);
-    assert.doesNotMatch(page, /<details\b/);
+    // 資料模型頁只有附錄（關係圖、全欄位總表）可以收合；導讀改成摘要後不再巢狀摺疊
+    const appendix = page.indexOf('附錄：');
+    assert.doesNotMatch(appendix < 0 ? page : page.slice(0, appendix), /<details\b/);
   }
 });
 

@@ -97,7 +97,20 @@ export interface PoDataNeed {
   limits: string;
   /** 實作這份資料（model 模組）的工作卡；卡片會帶出用到的 model 介面與欄位 */
   works?: string[];
+  /** 一句白話：這份資料讓畫面做到什麼，不寫程式或模組名稱 */
+  plain?: string;
+  /** 一個具體情境：在哪個畫面、什麼輸入、畫面變成什麼 */
+  example?: string;
+  /** 實際用到的欄位，寫成 M7.available；不填時依欄位的 screens 推導 */
+  fields?: string[];
+  /** 資料出處：後端接口、前端自己的狀態，或平台既有資料 */
+  origin?: (typeof DATA_ORIGINS)[number];
+  /** 這份資料用到的接口；有填時欄位來源只採這些接口的對照，沒有對照的接口標「欄位待對照」 */
+  apis?: string[];
 }
+
+export const DATA_ORIGINS = ['api', 'frontend', 'platform'] as const;
+export const DATA_ORIGIN_LABEL: Record<(typeof DATA_ORIGINS)[number], string> = { api: '後端接口', frontend: '前端狀態，不呼叫接口', platform: '沿用平台既有資料' };
 
 export const RULE_OWNERS = ['fe', 'be', 'both'] as const;
 export const OWNER_LABEL: Record<(typeof RULE_OWNERS)[number], string> = { fe: '前端負責', be: '後端負責', both: '前後端一起' };
@@ -281,6 +294,16 @@ const LANG_TOKENS: [RegExp, string][] = [
 ];
 
 export const allFields = (e: PoEntity): PoField[] => [...(e.fields ?? []), ...(e.variants ?? []).flatMap((v) => v.fields ?? [])];
+/** 只出現在前端狀態或平台既有資料裡的型別，不需要對到後端欄位 */
+export function nonApiEntities(po: Pick<PoSection, 'dataNeeds'>): Set<string> {
+  const ids = new Set<string>();
+  const needs = Array.isArray(po.dataNeeds) ? po.dataNeeds : [];
+  for (const id of new Set(needs.flatMap((d) => d?.entities ?? []))) {
+    const using = needs.filter((d) => d?.entities?.includes(id));
+    if (using.length && using.every((d) => d.origin === 'frontend' || d.origin === 'platform')) ids.add(id);
+  }
+  return ids;
+}
 
 export interface PoIssue {
   path: string;
@@ -302,6 +325,8 @@ export const PO_WARNING_CODES = {
   'backend-unmapped': 'ask',
   'work-input-unverified': 'ask',
   'screen-no-data': 'fix',
+  'data-plain-missing': 'fix',
+  'data-origin-mismatch': 'fix',
   'push-not-ws': 'fix',
   'copy-reuse-differs': 'fix',
   'copy-change-same': 'fix',
@@ -602,6 +627,22 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     if (!timing.length) err(`${at}.timing`, '至少一種取得時機');
     timing.forEach((t) => oneOf(`${at}.timing`, t, FETCH_TIMING));
     if (d?.works !== undefined) arr(`${at}.works`, d.works).forEach((x) => !works.has(x) && err(`${at}.works`, `工作卡 ${x} 不存在`));
+    if (d?.plain !== undefined) {
+      text(`${at}.plain`, d.plain);
+      if (/\.model\b|\/api\//.test(d.plain)) err(`${at}.plain`, '白話說明不要寫模組名稱或接口路徑');
+    }
+    if (d?.example !== undefined) text(`${at}.example`, d.example);
+    if (d?.origin !== undefined) oneOf(`${at}.origin`, d.origin, DATA_ORIGINS);
+    if (d?.fields !== undefined) arr(`${at}.fields`, d.fields).forEach((ref) => {
+      const [id, code] = String(ref).split('.');
+      const e = entities.get(id);
+      if (!e || !code || !allFields(e).some((f) => f.code === code)) err(`${at}.fields`, `欄位 ${ref} 不存在`);
+      else if (!d.entities?.includes(id)) err(`${at}.fields`, `欄位 ${ref} 的模型不在 entities`);
+    });
+    if (d?.apis !== undefined) arr(`${at}.apis`, d.apis).forEach((x) => !(plan.apis ?? []).some((a) => a.id === x) && err(`${at}.apis`, `接口 ${x} 不存在`));
+    if (d?.origin === 'frontend' && (po.backend?.mappings ?? []).some((m) => (d.fields ?? []).includes(m.field)))
+      warn(`${at}.origin`, `「${d.name}」標成前端狀態，但欄位有接口對照`, 'data-origin-mismatch', d.id);
+    if ((po as { presentationVersion?: number }).presentationVersion && (d?.screens?.length ?? 0) > 1 && !d?.plain) warn(`${at}.plain`, `「${d.name}」用在多個畫面，請補一句白話說明`, 'data-plain-missing', d.id);
     if (/(沒有|還沒|尚未|未)定義/.test(d?.onError ?? '')) warn(`${at}.onError`, `「${d.name}」取不到時畫面怎麼辦還沒定；列成待確認問題`, 'data-error-undefined', d.id);
   });
   for (const sc of screensList) if (!dataNeeds.some((d) => d?.screens?.includes(sc?.id))) warn('po.dataNeeds', `畫面「${sc?.name}」沒有任何資料需求`, 'screen-no-data', String(sc?.id));
@@ -782,7 +823,8 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       text(`po.backend.gaps[${i}].text`, g?.text);
       text(`po.backend.gaps[${i}].question`, g?.question, { optional: true });
     });
-    for (const e of entitiesList.filter((x) => x?.kind === 'entity'))
+    const offline = nonApiEntities(po);
+    for (const e of entitiesList.filter((x) => x?.kind === 'entity' && !offline.has(x.id)))
       for (const f of allFields(e)) {
         const hasLocalSource = Array.isArray(f.sources) && f.sources.some(source => source?.kind === 'local');
         if (!hasLocalSource && !(po.backend.mappings ?? []).some(m => m?.field === `${e.id}.${f.code}`))

@@ -579,7 +579,7 @@ function inspectPages(width: number): BrowserIssue[] {
         const img = photo.querySelector(':scope > img');
         if (!img || !label) continue; // Shape is checked by the static rule.
         const limit = parseFloat(getComputedStyle(photo).getPropertyValue('--thumb'));
-        if (limit && photo.closest('.review-media,.work-card-v6') && img.getBoundingClientRect().height > limit+1) {
+        if (limit && photo.closest('.review-media,.work-card-v6,.po-model-shots') && img.getBoundingClientRect().height > limit+1) {
           errors.push({rule:'thumbnail-size',page:page.id,selector:'#'+page.id+' [data-ui="thumbnail"]',text:width+' px · 縮圖超出共用高度'});
         }
         const bounds = label.getBoundingClientRect();

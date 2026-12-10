@@ -7,7 +7,7 @@ import type { Plan } from './plan-schema.ts';
 import { escapeUi as esc } from './plan-ui.ts';
 import { batchFlow } from './plan-development-flow.ts';
 import { demoAudience, developmentProblems, milestoneWorks, plannedTeams, planningMilestone } from './plan-development.ts';
-import { poModelMarkdown, poSubtasks } from './plan-po-render.ts';
+import { modelSummary, poSubtasks } from './plan-po-render.ts';
 export const DEVELOPMENT_CSS = readFileSync(new URL('./plan-development.css', import.meta.url), 'utf8');
 const anchor = (id: string, label: string) => '<a href="#' + esc(id) + '">' + esc(label) + '</a>';
 function checked(plan: Plan) {
@@ -90,9 +90,15 @@ export function developmentHtml(plan: Plan, image: (src: string) => string,
  <section class="brief-band"><div class="brief-heading"><h3>交付里程碑</h3><span>${esc(b.schedule ?? '排程待估')}</span></div><ol class="mile-list">${roadmap}</ol></section>
  ${embedded ? '<section class="brief-band" id="brief-review-sections">' + heading('內部驗收與資料模型') +
    (embedded.acceptance ? briefFold('brief-acceptance', '內部驗收重點（' + internalReviewScenarios(plan).length + ' 筆）', 'review-acceptance', embedded.acceptance, print) : '') +
-   (embedded.model ? briefFold('brief-model', '資料模型與介面（' + ((plan.po!.viewContracts?.length ?? 0) + plan.po!.entities.length) + ' 筆）', 'po-model', embedded.model, print) : '') + '</section>' : ''}
+   (embedded.model ? '<div id="brief-model"><h4>資料模型與介面</h4>' + embedded.model + '</div>' : '') + '</section>' : ''}
  <section class="brief-band">${heading('Demo 安排')}${reviewVersion(plan) ? demoSessionsHtml(plan, false) : demoRows || '<p>本次 Demo 安排待確認。</p>'}</section>
  </div>`;
+}
+
+function modelSummaryLine(plan: Plan, planHref = '') {
+  const m = modelSummary(plan);
+  return m.screens + ' 個畫面要取資料，共 ' + m.data + ' 份資料、' + m.types + ' 個型別' + (m.pending ? '；' + m.pending + ' 個欄位的來源待確認' : '') +
+    '。[開啟資料模型與介面](' + planHref + '#po-model)';
 }
 
 export function developmentMarkdown(plan: Plan, manifest?: readonly ImageEntry[], planHref?: string): string[] {
@@ -130,7 +136,7 @@ export function developmentMarkdown(plan: Plan, manifest?: readonly ImageEntry[]
   }
   if (reviewVersion(plan)) {
     out.push('<a id="review-acceptance"></a>', '', '### 內部驗收重點', '', ...scenarioMarkdown(plan, 'internal', 'brief-case-'),
-      '### 資料模型與介面', '', ...poModelMarkdown(plan, 'brief-model-', manifest, planHref), ...demoSessionsMarkdown(plan));
+      '### 資料模型與介面', '', modelSummaryLine(plan, planHref), '', ...demoSessionsMarkdown(plan));
     return out;
   }
   out.push('### Demo 安排', '');

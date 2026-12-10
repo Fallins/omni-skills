@@ -4,8 +4,9 @@ import type { ImageEntry } from './plan-images.ts';
 import type { ModelMedia } from './plan-po-review-render.ts';
 import { demoSessionsHtml, demoSessionsMarkdown } from './plan-development-render.ts';
 import { reviewVersion, scenarioWorks, usesWork, workCardPresentation } from './plan-po-review.ts';
-import { copyAuditHtml, copyAuditMarkdown, flowBranchesMarkdown, gapHtml, gapMarkdown, logicTypeHtml, logicTypeMarkdown, mdTsIllustration, modelHtml, modelMarkdown, reviewUseHtml, reviewUseMarkdown, scenarioHtml, scenarioMarkdown, stageScenarioAnchors, tsIllustration } from './plan-po-review-render.ts';
+import { copyAuditHtml, copyAuditMarkdown, flowBranchesMarkdown, gapHtml, gapMarkdown, logicTypeHtml, logicTypeMarkdown, mdTsIllustration, modelMarkdown, screenViewsHtml, screenViewsMarkdown, reviewUseHtml, reviewUseMarkdown, scenarioHtml, scenarioMarkdown, stageScenarioAnchors, tsIllustration } from './plan-po-review-render.ts';
 import { copyRows, workCopies } from './plan-copy-render.ts';
+import { fieldSources, modelPageHtml, modelPageMarkdown, tsInterface, workModels } from './plan-po-model.ts';
 import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, helpButton, secondaryAction, copyReferenceTitle, foldGroup, tokenCss, link } from './plan-ui.ts';
 /**
  * PO 篇幅的輸出：分頁 HTML 的「共用規格」分組、Markdown，以及 API 快照彈窗。
@@ -147,38 +148,10 @@ function mdPortNotes(plan: Plan): string[] {
   ];
 }
 
-type ModelFieldSource = { works: string[]; questions?: string[] } & (
-  | { kind: 'mapped'; api: string; path: string }
-  | { kind: 'local'; evidence: { label: string; href: string } }
-  | { kind: 'candidate'; api: string }
-  | { kind: 'pending' }
-);
-
 function hasFieldSources(plan: Plan): boolean {
   const po = plan.po!;
   return Boolean(reviewVersion(plan) || po.backend || po.entities.some(e => allFields(e).some(f => f.sources?.length)) ||
     plan.works.some(w => w.resourceReview?.localInputs || w.resourceReview?.fieldQuestions));
-}
-
-function fieldSources(plan: Plan, field: PoField, ref: string): ModelFieldSource[] {
-  const rows: ModelFieldSource[] = (plan.po!.backend?.mappings ?? []).filter(m => m.field === ref)
-    .map(m => ({ kind: 'mapped', api: m.api, path: m.path, works: m.work ? [m.work] : [] }));
-  for (const source of field.sources ?? []) {
-    const questions = source.kind === 'candidate' ? [...new Set(plan.works.flatMap(w => {
-      const q = w.resourceReview?.fieldQuestions?.[ref];
-      return q && source.works.includes(w.id) ? [q] : [];
-    }))] : undefined;
-    rows.push({ ...source, questions });
-  }
-  const scoped = new Set(rows.flatMap(row => row.works));
-  for (const work of plan.works) {
-    if (scoped.has(work.id)) continue;
-    const localRule = work.resourceReview?.localInputs?.[ref];
-    const pending = work.resourceReview?.fieldQuestions?.[ref];
-    if (localRule) rows.push({ kind: 'local', works: [work.id], evidence: { label: '前端既有資料', href: '#rule-' + localRule } });
-    else if (pending) rows.push({ kind: 'pending', works: [work.id], questions: [pending] });
-  }
-  return rows.length ? rows : [{ kind: 'pending', works: [] }];
 }
 
 function mdModel(plan: Plan, planHref: string): string[] {
@@ -219,7 +192,16 @@ function mdModel(plan: Plan, planHref: string): string[] {
 }
 
 export function poModelMarkdown(plan: Plan, prefix: string, manifest: readonly ImageEntry[] = [], planHref = 'plan.html'): string[] {
+  if (reviewVersion(plan)) return [...modelPageMarkdown(plan, prefix, manifest, planHref), ...(plan.po!.viewContracts?.length ? ['#### 元件對照', '', ...screenViewsMarkdown(plan, prefix)] : [])];
   return [...modelMarkdown(plan, prefix, manifest), ...mdModel(plan, planHref)];
+}
+
+/** 開發計畫導讀只放資料模型的摘要與連結，不再嵌入整頁 */
+export function modelSummary(plan: Plan) {
+  const po = plan.po!;
+  const screens = po.screens.filter(s => po.dataNeeds.some(d => d.screens.includes(s.id))).length;
+  const pending = po.entities.filter(e => e.kind === 'entity').flatMap(e => allFields(e).filter(f => fieldSources(plan, f, e.id + '.' + f.code).every(x => x.kind === 'pending'))).length;
+  return { screens, data: po.dataNeeds.length, types: po.entities.length, pending };
 }
 
 function mdData(plan: Plan): string[] {
@@ -513,7 +495,9 @@ export function erSvg(po: PoSection, apiSources: Map<string, Api[]>): string {
   for (const e of ents) for (const r of e.relations ?? []) parents.set(r.to, [...(parents.get(r.to) ?? []), e.id]);
   const maxLayer = Math.max(...layer.values());
   /** 畫布寬度跟著最寬的一層走，資料少時不會留一大片空白、也不會在窄版面出現捲軸 */
-  const widest = Math.max(1, ...Array.from({ length: maxLayer + 1 }, (_, l) => ents.filter((e) => layer.get(e.id) === l).length));
+  // 同一層超過三個方塊就換行，避免沒有關係的型別擠成一條很寬的列
+  const PER_ROW = 3;
+  const widest = Math.min(PER_ROW, Math.max(1, ...Array.from({ length: maxLayer + 1 }, (_, l) => ents.filter((e) => layer.get(e.id) === l).length)));
   const CW = widest * W + (widest - 1) * GX + 40;
   const boxes = new Map<string, { x: number; y: number; h: number }>();
   let top = 20;
@@ -525,13 +509,16 @@ export function erSvg(po: PoSection, apiSources: Map<string, Api[]>): string {
       return px.length ? px.reduce((a, b) => a + b, 0) / px.length : Number.MAX_SAFE_INTEGER;
     };
     row.sort((a, b) => key(a) - key(b));
-    const total = row.length * W + (row.length - 1) * GX;
-    let x = Math.max(20, (CW - total) / 2);
-    for (const e of row) {
-      boxes.set(e.id, { x, y: top, h: heightOf(e) });
-      x += W + GX;
+    for (let start = 0; start < row.length; start += PER_ROW) {
+      const line = row.slice(start, start + PER_ROW);
+      const total = line.length * W + (line.length - 1) * GX;
+      let x = Math.max(20, (CW - total) / 2);
+      for (const e of line) {
+        boxes.set(e.id, { x, y: top, h: heightOf(e) });
+        x += W + GX;
+      }
+      top += Math.max(...line.map(heightOf)) + GY;
     }
-    top += Math.max(...row.map(heightOf)) + GY;
   }
   const body: string[] = [];
   for (const e of ents) {
@@ -847,8 +834,11 @@ ${po.entities.some((e) => e.kind === 'enum') ? `<h3>列舉</h3><table><thead><tr
       if (!flow) return '';
       return flowFigure(flow, api => apiById.get(api)?.name ?? api, chip, location);
     };
-    const modelDefs = models.replaceAll('id="po-', 'id="' + modelPrefix).replaceAll('url(#po-', 'url(#' + modelPrefix);
-    const content = revised ? modelHtml(plan, modelPrefix, chip, modelDefs, flowDiagram, opts.modelMedia) : models;
+    const content = revised ? modelPageHtml(plan, {
+      prefix: modelPrefix, chip, p, print: opts.print, manifest: opts.modelMedia?.manifest, image: opts.modelMedia?.image,
+      er: erSvg(po, apiSources).replaceAll('id="po-', 'id="' + modelPrefix).replaceAll('url(#po-', 'url(#' + modelPrefix),
+      views: po.viewContracts?.length ? screen => screenViewsHtml(plan, screen, modelPrefix, chip, flowDiagram, opts.modelMedia) : undefined,
+    }) : models;
     pages.push({id: 'po-model', nav: title, body: wrap(title, content, '', revised && !opts.onlyModel ? 'model-title' : undefined)});
   }
 
@@ -1000,8 +990,12 @@ export function crossPortNotes(plan: Plan): PoPortNote[] {
 }
 
 export function embeddedPoHtml(plan: Plan, inline: Inline, print: boolean, modelMedia?: ModelMedia) {
-  const body = poPages(plan, { inline, print, modelPrefix: 'brief-model-', onlyModel: true, modelMedia }).find(p => p.id === 'po-model')?.body;
-  return { model: body ?? '', acceptance: plan.po!.scenarios.length ? scenarioHtml(plan, 'internal', 'brief-case-', print) : '' };
+  void inline; void modelMedia;
+  const m = modelSummary(plan);
+  const model = plan.po!.entities.length || plan.po!.dataNeeds.length ?
+    '<p>' + m.screens + ' 個畫面要取資料，共 ' + m.data + ' 份資料、' + m.types + ' 個型別' + (m.pending ? '；' + m.pending + ' 個欄位的來源待確認' : '') + '。' +
+    link('#po-model', '開啟資料模型與介面 →') + '</p>' : '';
+  return { model, acceptance: plan.po!.scenarios.length ? scenarioHtml(plan, 'internal', 'brief-case-', print) : '' };
 }
 
 function mdJiraSubtasks(plan: Plan): string[] {
@@ -1050,34 +1044,6 @@ export function workPoScope(plan: Plan, w: Work) {
     /** 這張卡負責實作的資料（model 模組），由 dataNeeds.works 指定 */
     modelData: po.dataNeeds.filter((d) => d.works?.includes(w.id)),
   };
-}
-
-/** model 卡要實作的 model：資料需求用到的型別，依出現順序去重 */
-function workModels(plan: Plan, data: PoSection['dataNeeds']): PoEntity[] {
-  const ids = [...new Set(data.flatMap(d => d.entities))];
-  const refs = (e: PoEntity) => allFields(e).flatMap(f => [...f.type.matchAll(/(?:enum|ref):(M\d+)/g)].map(m => m[1]));
-  for (let i = 0; i < ids.length; i++) {
-    const e = plan.po!.entities.find(x => x.id === ids[i]);
-    if (e) for (const id of refs(e)) if (!ids.includes(id)) ids.push(id);
-  }
-  return ids.flatMap(id => plan.po!.entities.filter(e => e.id === id));
-}
-
-const TS_TYPE: Record<string, string> = { id: 'string', string: 'string', datetime: 'string', money: 'number', int: 'number', number: 'number', bool: 'boolean' };
-/** 欄位型別寫成 TypeScript；型別名稱沿用 model 的英文代號 */
-function tsType(plan: Plan, type: string): string {
-  const list = type.startsWith('list:');
-  const base = list ? type.slice(5) : type;
-  const ref = base.match(/^(?:enum|ref):(M\d+)$/)?.[1];
-  const name = ref ? plan.po!.entities.find(e => e.id === ref)?.code ?? ref : TS_TYPE[base] ?? base;
-  return list ? name + '[]' : name;
-}
-function tsInterface(plan: Plan, e: PoEntity): string {
-  if (e.kind === 'enum') return 'type ' + e.code + ' = ' + (e.values ?? []).map(v => "'" + v.code + "'").join(' | ') + ';';
-  const line = (f: PoField, cond = '') => '  ' + f.code + (f.required && !cond ? '' : '?') + ': ' + tsType(plan, f.type) + ';' +
-    ' // ' + f.name + (cond ? '（' + cond + '）' : '');
-  return 'interface ' + e.code + ' {\n' + [...(e.fields ?? []).map(f => line(f)),
-    ...(e.variants ?? []).flatMap(v => v.fields.map(f => line(f, '只有 ' + v.when + ' 時')))].join('\n') + '\n}';
 }
 
 /** model 卡的「model 規格」：負責的資料、介面定義與每個欄位在本卡的來源 */

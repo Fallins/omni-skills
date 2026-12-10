@@ -2,6 +2,7 @@ import { reportReferences, reportReference, reportFold, REPORT_FOLD_CSS } from '
 import { designImages } from './plan-images.ts';
 import { reviewVersion, workCardPresentation } from './plan-po-review.ts';
 import { copyCsvName, PO_REVIEW_CSS } from './plan-po-review-render.ts';
+import { PO_MODEL_CSS } from './plan-po-model.ts';
 import {updateLines} from './plan-update-summary.ts';
 import { readFileSync } from 'node:fs';
 import {workLocalBehavior,workResourceTables,workTableCss} from './plan-work-tables.ts';
@@ -1999,7 +2000,7 @@ export function renderHtml(
 <!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
-<style>${tokenCss}${CSS}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
+<style>${tokenCss}${CSS}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS + PO_MODEL_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
 ${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>
 <main>
