@@ -282,3 +282,17 @@ test('checkPlanData 檢查記憶體中的計畫，結果和讀檔檢查相同', 
   bad.apis[0].method = undefined;
   assert.equal(checkPlanData(bad, dir).ok, false, '欄位錯誤一樣擋下');
 });
+
+test('文案只要求所屬工作卡負責的端', () => {
+  const missingApp = (p: Plan, po: Po) => { delete (po.copy[0].change as Record<string, string>).app; return p.works.find((w) => w.id === po.copy[0].work)!; };
+  has(errorsOf((p, po) => { missingApp(p, po); }), /copy\[0\]\.change\.app/);
+  const web = errorsOf((p, po) => { missingApp(p, po).ports = ['web']; });
+  assert.ok(!web.some((x) => /copy\[0\]\.change\.app/.test(x)), web.join('\n'));
+});
+
+test('畫面寫明沒有設計稿時，工作卡不必綁設計節點', () => {
+  // 範例計畫的卡片都沒綁節點；補上規則帳才會跑設計節點檢查
+  has(errorsOf((p) => { p.ledger ??= []; }), /畫面 S1 沒有設計稿節點/);
+  const ok = errorsOf((p, po) => { p.ledger ??= []; for (const s of po.screens) s.noDesign = '沿用既有後台頁，以規格截圖為準'; });
+  assert.ok(!ok.some((x) => /沒有設計稿節點/.test(x)), ok.join('\n'));
+});

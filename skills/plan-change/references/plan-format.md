@@ -297,7 +297,7 @@ BUG 卡的「現象」寫可重現的步驟與實際結果；驗收第一條是�
 
 `now` 必須同時有 `text` 與至少一筆 `evidence`。`port` 指出證據來自哪一端，`repo` 填可隨文件發布的儲存庫名稱，`file` 填該 repo 內的安全相對路徑。`commit` 填完整 40 或 64 碼十六進位 SHA，`symbol` 填該版本中可找到的識別字。選填的 `lines` 是從 1 起算、包含首尾的行號。通用檢查驗欄位與關聯，擷取端另用已確認的本機 repo 核對該 commit 的檔案與符號。
 
-將下列欄位併入工作卡。此例假設 `po.screens` 的 `S1` 有 `normal` 與 `empty` 兩個狀態。每個 `screens` 畫面至少一個節點，在共用規格列出的每個狀態都要有 `designs` 綁定。沒有畫面的工作可填 `screens: []`。
+將下列欄位併入工作卡。此例假設 `po.screens` 的 `S1` 有 `normal` 與 `empty` 兩個狀態。每個 `screens` 畫面至少一個節點，在共用規格列出的每個狀態都要有 `designs` 綁定。沒有畫面的工作可填 `screens: []`。沒有 Figma 設計稿的畫面（例如沿用既有後台頁、以規格截圖為準）在 `po.screens` 填 `noDesign` 寫原因，卡片就不必綁該畫面的節點。
 
 ```json
 {

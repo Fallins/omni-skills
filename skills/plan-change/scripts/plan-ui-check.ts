@@ -199,8 +199,8 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         fail('thumbnail-label', n, '縮圖須先列標籤，再列圖片');
     }
     for (const [rule, re] of Object.entries(machine)) {
-      // Contract identifiers may legitimately contain words such as 'info' or 'status'.
-      const visible = rule === 'internal-word' ? own.replace(/\b(?:request|response|event|header|[A-Za-z_]\w*\[\])(?:\.[A-Za-z_]\w*(?:\[\])?)+/g,'') : own;
+      // Contract identifiers (dotted field paths such as marketInfo.question) may legitimately contain words such as 'info' or 'status'.
+      const visible = rule === 'internal-word' ? own.replace(/\b[A-Za-z_]\w*(?:\[\])?(?:\.[A-Za-z_]\w*(?:\[\])?)+/g,'') : own;
       if (re.test(visible)) fail(rule, n, own);
     }
     // The receipt can retain a digest. A reader should not have to read it in the main narrative.

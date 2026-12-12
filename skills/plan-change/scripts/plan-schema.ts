@@ -555,6 +555,8 @@ function validateLedgerFields(plan: Plan, manifest: readonly DesignImage[]): Pla
     }
     for (const screen of screens) {
       const coveredStates = covered.get(screen);
+      // 畫面寫明沒有設計稿時，不要求節點；有綁節點仍照常核對。
+      if (!coveredStates?.size && hasText(plan.po?.screens?.find((s) => s.id === screen)?.noDesign)) continue;
       if (!coveredStates?.size) { fail(at, '畫面 ' + screen + ' 沒有設計稿節點'); continue; }
       const states = plan.po?.screens?.find((s) => s.id === screen)?.states ?? [];
       for (const state of states) if (!coveredStates.has(state)) fail(at, '畫面 ' + screen + ' 的 ' + state + ' 缺設計稿節點');

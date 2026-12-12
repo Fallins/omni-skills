@@ -47,6 +47,8 @@ export interface PoScreen {
   states: ScreenState[];
   ports: Partial<Record<Port, { work: PortWork; note?: string }>>;
   note?: string;
+  /** 沒有 Figma 設計稿時寫原因（例如沿用既有後台頁、以規格截圖為準）；工作卡不必綁此畫面的設計節點。 */
+  noDesign?: string;
 }
 
 /** 使用範圍明確的來源補充。已對照的後端欄位仍登記在 backend.mappings。 */
@@ -551,6 +553,7 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     const at = `po.screens[${i}]`;
     text(`${at}.name`, sc?.name);
     text(`${at}.note`, sc?.note, { optional: true });
+    text(`${at}.noDesign`, sc?.noDesign, { optional: true });
     arr(`${at}.states`, sc?.states).forEach((s) => oneOf(`${at}.states`, s, SCREEN_STATES));
     if (opts.manifest && sc?.imageScreen !== undefined && !registered.has(sc.imageScreen)) err(`${at}.imageScreen`, `images.json 沒有登記畫面「${sc.imageScreen}」；先用 plan.ts image add 登記`);
     for (const p of ports) {
@@ -743,7 +746,10 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
     oneOf(`${at}.keyStatus`, c?.keyStatus, ['ready', 'pending'] as const);
     if (!c?.keys || typeof c.keys !== 'object' || Array.isArray(c.keys))
       err(at + '.keys', '要填各端 key，尚未取得時填空物件');
-    for (const p of ports) {
+    // 文案只需寫所屬工作卡負責的端；單端卡（例如只有 Web 的代理後台）不必填另一端。
+    const owner = (plan.works ?? []).find((w) => w.id === c?.work);
+    const copyPorts = Array.isArray(owner?.ports) && owner.ports.length ? ports.filter((p) => owner.ports!.includes(p)) : ports;
+    for (const p of copyPorts) {
       const ch = c?.change?.[p];
       if (!ch) err(`${at}.change.${p}`, `${c?.name ?? ''}沒寫 ${PORT_LABEL[p]} 要沿用、改文案還是新增 key`);
       else oneOf(`${at}.change.${p}`, ch, COPY_CHANGES);
