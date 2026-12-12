@@ -102,6 +102,7 @@ G1 新增的路由草案在 [docs/skill-routing-rule-draft.md](docs/skill-routin
 | review-change | 依固定 revision 做需求符合與程式風險審查，輸出去重、可追溯 findings | `/review-change`；實作者自查須標 self-review。 |
 | coordinate-work | 使用單一 owner、TaskContract、資源／writer 控制、在途 I/O／lease 停止交接、恢復與最終整合驗收來協調多切片工作 | `/coordinate-work` 僅在明確指定且沒有既有 owner 時作為協調者；large-task-orchestrator 已接手時只引用方法，不開第二套 DAG／台帳／派工。 |
 | large-task-orchestrator | 大型 execute 的單一協調入口，保留停止／移交、單一 writer、整合驗收與恢復保障；切片返回後才做驗證、審查與最終判定。派工沿用 plan-change 的模型分工 | 說「大型任務模式」或使用 $large-task-orchestrator；大型 plan-only 改用 plan-change。可使用實作／驗證／審查階段方法，但不另起 coordinator。不能派工時可循序完成。 |
+| `momobook-open-mod` | momoBOOK 電子書閱讀器（黑白版 A03／彩色版 A06，RK3566 / Android 11）無損開放式改機全流程：前置訪談、工程模式教學、唯讀安全檢查、Maskrom 雙重校驗備份、Magisk 解鎖、ZRAM／WebView／lmkd 無損模組、文青電子紙桌面與 App 選配安裝及原廠還原手冊 | `/momobook-open-mod` 或說「幫我改 momoBOOK」「momoBOOK 改開放式／換桌面／還原原廠」。 |
 
 除錯分工：
 
