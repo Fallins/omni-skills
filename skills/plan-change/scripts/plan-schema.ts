@@ -308,6 +308,10 @@ export interface Plan {
   status: string;
   revision?: { label: string; changes: string };
   guide?: Source;
+  /** Optional task-oriented home page. Targets are fragments in this plan's HTML. */
+  readingGuide?: { title: string; text: string; links: { label: string; target: string }[] }[];
+  /** 只顯示分批流程圖，星級說明併入圖例。省略時沿用總表與收合圖。 */
+  overviewMode?: 'flow';
   crossTeamDraft?: Source;
   questions: Question[];
   /** rows 是範圍表（現在 → 改成 → 依據）；有 rows 時 doing 可以是空的 */
@@ -720,6 +724,21 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
     text('revision.changes', plan.revision.changes, FIELD_LIMITS.revisionChanges);
   }
   if (plan?.guide) sources('guide', [plan.guide]);
+  if (plan?.overviewMode !== undefined && plan.overviewMode !== 'flow') fail('overviewMode', '僅支援 flow 或省略');
+  if (plan?.readingGuide !== undefined) {
+    if (!Array.isArray(plan.readingGuide) || !plan.readingGuide.length) fail('readingGuide', '至少要有一個閱讀項目');
+    else plan.readingGuide.forEach((row, i) => {
+      const path = `readingGuide[${i}]`;
+      text(path + '.title', row?.title, FIELD_LIMITS.heading);
+      text(path + '.text', row?.text, FIELD_LIMITS.item);
+      if (!Array.isArray(row?.links) || !row.links.length) return fail(path + '.links', '至少要有一個頁內連結');
+      row.links.forEach((entry, j) => {
+        text(`${path}.links[${j}].label`, entry?.label, FIELD_LIMITS.heading);
+        if (typeof entry?.target !== 'string' || !/^[a-zA-Z][\w-]*$/.test(entry.target))
+          fail(`${path}.links[${j}].target`, '請填頁內目標的 id');
+      });
+    });
+  }
   if (plan?.crossTeamDraft) sources('crossTeamDraft', [plan.crossTeamDraft]);
 
   const workIds = uniqueIds('works', (plan?.works ?? []).map((w) => w.id), ID_PATTERNS.work);

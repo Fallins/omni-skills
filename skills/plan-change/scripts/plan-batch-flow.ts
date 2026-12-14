@@ -194,7 +194,7 @@ export function bindBatchFlows(): void {
         Array.from({ length: count }, (_, i) => {
           const s = i + 1;
           const n = data.works.filter((w) => w.stage === s).length;
-          return '<li><button type="button" data-stage="' + s + '" style="--c:' + color(s) + '"><span class="bf-bt">第 ' + s + ' 批</span><span>' + (s === 1 ? '可以馬上開工' : '等前面交付') + '</span><span class="bf-hint">' + n + ' 張</span></button></li>';
+          return '<li><button type="button" data-stage="' + s + '" style="--c:' + color(s) + '"><span class="bf-bt">第 ' + s + ' 批</span><span>' + (s === 1 ? (root.hasAttribute('data-tracking-flow') ? '無前置卡' : '可以馬上開工') : '等前面交付') + '</span><span class="bf-hint">' + n + ' 張</span></button></li>';
         }).join('') +
         '</ul>';
     };

@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {attachReport} from './plan-tracking.ts';
 import { isMain, lintPlan } from './lint-plan.ts';
 import { checkCoverage, checkLedger, checkQuotes, checkSections, checkTraces, loadIndex, loadLedgerRules } from './plan-coverage.ts';
 import {hasPoDeliveryPolicy, planJsonPath} from './plan-files.ts';
@@ -302,6 +303,7 @@ export function renderPlan(
   const base = join(dir, basename(path).replace(/\.json$/, ''));
   const files = [`${base}.md`, `${base}.html`];
   const digest = createHash('sha256').update(input).digest('hex');
+  if (process.env.PLAN_TRACKING_REPORT) attachReport(plan,digest,JSON.parse(readFileSync(process.env.PLAN_TRACKING_REPORT,'utf8')));
   const csvName = reviewVersion(plan) && plan.po?.copy.length ? copyCsvName(plan, basename(path)) : undefined;
   const csv = csvName ? {file:join(dir, csvName), text:copyAuditCsv(plan, digest)} : undefined;
   const foreign = files.filter((f) => existsSync(f) && !readFileSync(f, 'utf8').includes(GENERATED_MARK));

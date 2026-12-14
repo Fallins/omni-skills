@@ -297,6 +297,11 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         last = rank;
       }
     }
+    if (n.tag === 'a' && n.parent && cls(n.parent, 'reading-links')) {
+      const href = n.attrs.href;
+      if (!href?.startsWith('#') || ids.get(href.slice(1))?.length !== 1)
+        fail('reading-link-target', n, '首頁連結無法定位到唯一項目 ' + contents(n));
+    }
     if (has(n, 'data-rule-ref')) {
       const ref = n.attrs['data-rule-ref'];
       const id = 'rule-' + ref;
@@ -475,7 +480,7 @@ function inspectPages(width: number): BrowserIssue[] {
   const errors: BrowserIssue[] = [];
   const pages = Array.from(document.querySelectorAll<HTMLElement>('main > .page'));
   const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.toc a[href^="#"]'));
-  const home = document.querySelector<HTMLElement>('main > #home.active');
+  const home = document.querySelector<HTMLElement>('main > #home.active, main > #development-plan.active:first-child');
   if (!home || !home.getBoundingClientRect().height || !home.innerText.trim()) {
     errors.push({rule:'initial-content',page:'home',selector:'#home',text:'首次開啟時正文不可見'});
   }

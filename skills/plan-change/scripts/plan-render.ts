@@ -1,3 +1,4 @@
+import {trackings,arrange,trackingCss,bindTracking,trackingMarkdown} from './plan-tracking.ts';
 import { reportReferences, reportReference, reportFold, REPORT_FOLD_CSS } from './plan-report-ui.ts';
 import { designImages } from './plan-images.ts';
 import { reviewVersion, workCardPresentation } from './plan-po-review.ts';
@@ -242,7 +243,17 @@ function renderPlanMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; 
   if (plan.guide) push(`> **導讀：**[${plan.guide.label}](${plan.guide.href})`);
   push('');
 
-  push('## 0. 怎麼讀這份', '', ...readingGuide(plan).map((t) => `- ${t}`), `- ${MARK_LEGEND_MD}`, '');
+  push('## 0. 怎麼讀這份', '');
+  if (plan.readingGuide?.length) {
+    for (const row of plan.readingGuide) {
+      const links = row.links.map(({label, target}) => opts.planHref
+        ? '[' + mdLiteral(label) + '](' + opts.planHref + '#' + target + ')' : mdLiteral(label));
+      push('### ' + mdLiteral(row.title), '', mdLiteral(row.text), '', links.join(' · '), '');
+    }
+  } else {
+    push(...readingGuide(plan).map(t => '- ' + t));
+  }
+  push('- ' + MARK_LEGEND_MD, '');
 
   push('## 1. 決策頁', '', questionIntro(plan), '');
   if (plan.crossTeamDraft) push(`可直接轉貼給各團隊的版本：[${plan.crossTeamDraft.label}](${plan.crossTeamDraft.href})`, '');
@@ -262,12 +273,17 @@ function renderPlanMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; 
   push('### 會卡上線的路徑與外部等待', '', ...mdItems(plan.criticalPath), '');
 
   if(plan.po?.development && poMode!=='none')push(...developmentMarkdown(plan, opts.manifest, sharedPlanHref(opts.planHref)));
-  const stages = computeStages(plan.works);
-  const finishes = computeFinishStages(plan.works);
-  push('## 2. 工作總覽', '', '| 代號 | 工作 | 難度 | 批次 | 完成 | 要等 | 可同時做 |', '|---|---|---|---|---|---|---|');
-  for (const w of plan.works) push(`| ${w.id} | ${mdCell(w.name)} ${cardUpdate(plan,w.id)}| ${stars(w.stars)} | ${circled(stages.get(w.id) ?? 1)} | ${circled(finishes.get(w.id) ?? 1)} | ${depCodes(w)} | ${mdCell(parallelText(plan, w, false))} |`);
-  push('', `- **批次：**${STAGE_TIP}`, `- **完成：**${FINISH_TIP}`, `- **要等：**${WAIT_TIP}`, `- **負責：**${OWNER_TIP}`, '- 分批流程圖只在 HTML 版。', '');
-  push('<details>', `<summary>星級怎麼算${plan.ledger ? '（' + STAR_TABLE.length + ' 級）' : ''}</summary>`, '', '| 星級 | 意思 |', '|---|---|', ...STAR_TABLE.map(([k, v]) => `| ${k} | ${v} |`), '', '</details>', '');
+  push('## 2. 工作總覽', '');
+  if (plan.overviewMode === 'flow' && opts.planHref) {
+    push('[開啟分批流程圖](' + opts.planHref + '#overview)。點圖旁的說明按鈕可查看批次、依賴與星級判讀方式。', '');
+  } else {
+    const stages = computeStages(plan.works);
+    const finishes = computeFinishStages(plan.works);
+    push('| 代號 | 工作 | 難度 | 批次 | 完成 | 要等 | 可同時做 |', '|---|---|---|---|---|---|---|');
+    for (const w of plan.works) push(`| ${w.id} | ${mdCell(w.name)} ${cardUpdate(plan,w.id)}| ${stars(w.stars)} | ${circled(stages.get(w.id) ?? 1)} | ${circled(finishes.get(w.id) ?? 1)} | ${depCodes(w)} | ${mdCell(parallelText(plan, w, false))} |`);
+    push('', `- **批次：**${STAGE_TIP}`, `- **完成：**${FINISH_TIP}`, `- **要等：**${WAIT_TIP}`, `- **負責：**${OWNER_TIP}`, '- 分批流程圖只在 HTML 版。', '');
+    push('<details>', `<summary>星級怎麼算${plan.ledger ? '（' + STAR_TABLE.length + ' 級）' : ''}</summary>`, '', '| 星級 | 意思 |', '|---|---|', ...STAR_TABLE.map(([k, v]) => `| ${k} | ${v} |`), '', '</details>', '');
+  }
 
   const rows = includeWorks && plan.ledger !== undefined ? cardRows(plan, opts.rules) : undefined;
   const isAppendix = (doc: string) => referenceDocument(plan, doc, opts.referenceAppendix);
@@ -454,7 +470,8 @@ function readableSources(sources: SpecRule[]): SpecRule[] {
 export function renderMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; manifest?: ImageEntry[]; rules?: SpecRule[]; planHref?: string; includePo?: boolean; forLint?: boolean; diagrams?: DiagramSrc; referenceAppendix?: boolean; copyCsv?: string } = {}): string {
   if (opts.rules) opts={...opts,rules:readableSources(opts.rules)};
   const po = opts.includePo === false || opts.forLint ? 'none' : 'all';
-  return renderPlanMarkdown(plan, { manifest: opts.manifest, rules: opts.rules, includeWorks: true, po, lint: opts.forLint, diagrams: opts.diagrams, planHref: opts.planHref, referenceAppendix: opts.referenceAppendix, resourceWarnings: opts.resourceWarnings, copyCsv: opts.copyCsv });
+  const result = renderPlanMarkdown(plan, { manifest: opts.manifest, rules: opts.rules, includeWorks: true, po, lint: opts.forLint, diagrams: opts.diagrams, planHref: opts.planHref, referenceAppendix: opts.referenceAppendix, resourceWarnings: opts.resourceWarnings, copyCsv: opts.copyCsv });
+  return opts.forLint || !opts.planHref ? result : trackingMarkdown(plan,result);
 }
 
 /** 渲染單張工作卡的 Markdown（與 renderMarkdown 內的單張卡格式一致）。 */
@@ -1218,7 +1235,16 @@ ${plan.guide ? `<dt>導讀</dt><dd>${link(plan.guide.href ?? '', esc(plan.guide.
   const specMap = rules && plan.ledger ? ledgerSpecPage(plan, rules, coverage, print, appendixByDefault)
     : coverage && plan.coverage?.sections ? specMapPage(plan, coverage, print) : '';
   const howTo = specMap && !plan.ledger ? [...HOW_TO_READ, SPEC_MAP_HOW_TO] : readingGuide(plan);
-  pages.push({ id: 'home', nav: '怎麼讀這份', group: '開始', body: `${header}<h2>怎麼讀這份</h2>${plan.ledger ? '<p>'+[link('#decisions','查看待決事項'),link('#spec-map','逐條審閱規格'),link('#overview','瀏覽工作卡')].join(' · ')+'</p>' : ''}<ul>${howTo.map((t) => `<li>${inline(t)}</li>`).join('')}<li>${MARK_LEGEND_HTML}</li></ul>${plan.ledger ? '<p>' + Object.keys(R.status).map(k => statusMark(k as LedgerEntry['status'])).join(' ') + '</p>' : ''}` });
+  const legend = plan.ledger ? '<p>' + Object.keys(R.status).map(k => statusMark(k as LedgerEntry['status'])).join(' ') + '</p>' : '';
+  const instructions = plan.readingGuide?.length
+    ? '<ol class="reading-paths">' + plan.readingGuide.map((row, i) =>
+        '<li><div><span aria-hidden="true">' + String(i + 1).padStart(2, '0') + '</span> ' + esc(row.title) + '</div>' +
+        '<div>' + esc(row.text) + '<div class="reading-links">' +
+        row.links.map(item => link('#' + item.target, esc(item.label))).join('') + '</div></div></li>'
+      ).join('') + '</ol><p>' + MARK_LEGEND_HTML + '</p>'
+    : (plan.ledger ? '<p>' + [link('#decisions','查看待決事項'),link('#spec-map','逐條審閱規格'),link('#overview','瀏覽工作卡')].join(' · ') + '</p>' : '') +
+      '<ul>' + howTo.map(t => '<li>' + inline(t) + '</li>').join('') + '<li>' + MARK_LEGEND_HTML + '</li></ul>';
+  pages.push({ id: 'home', nav: '怎麼讀這份', group: '開始', body: header + '<h2>怎麼讀這份</h2>' + instructions + legend });
 
   const scopeNotes = plan.scope.rationale.length + (plan.scope.sources?.length ?? 0);
   const qRows = ordered(plan)
@@ -1249,31 +1275,41 @@ ${plan.settled.items.length ? `<h3 data-block="settled">已定案的重點</h3>$
 <h3 data-block="critical">會卡上線的路徑與外部等待</h3>${htmlItems(plan.criticalPath, 'criticalPath')}`,
   });
 
-  const stages = computeStages(plan.works);
-  const finishes = computeFinishStages(plan.works);
-  const depLinks = (w: Work) => {
-    const a = (id: string) => `${link(`#${id}`, id, {'title': esc(workName(plan, id))})}`;
-    const now = w.dependsOn.filter((d) => !d.later).map((d) => (d.part ? `${a(d.id)}<span class="later">（部分）</span>` : a(d.id)));
-    const later = w.dependsOn.filter((d) => d.later).map((d) => a(d.id));
-    return `${now.join('、') || '—'}${later.length ? ` <span class="later">（串接：${later.join('、')}）</span>` : ''}`;
-  };
-  const parCell = (w: Work) =>
-    w.parallelWith.length ? w.parallelWith.map((id) => `${esc(workName(plan, id))} ${link(`#${id}`, `(${id})`, {'class': 'ref'})}`).join('、') : inline(w.parallelNote ?? '—');
-  const wRows = plan.works
-    .map((w) => `<tr><td class="code-col">${link(`#${w.id}`, w.id)}</td><td>${link(`#${w.id}`, esc(w.name))}${cardUpdate(plan,w.id)}</td><td class="stars">${stars(w.stars)}</td><td data-block="batches" class="batch ${stageClass(stages.get(w.id) ?? 1)}">${circled(stages.get(w.id) ?? 1)}</td><td class="batch ${stageClass(finishes.get(w.id) ?? 1)}">${circled(finishes.get(w.id) ?? 1)}</td><td>${depLinks(w)}</td><td>${parCell(w)}</td></tr>`)
-    .join('');
   const graphGuide = `<ul>${FLOW_TIPS.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
   const graph = renderBatchFlow(plan.works, { id: 'overview-flow', stars: true, print });
-  const flowHelp = diagramHelp('overview-flow-help',graphGuide);
   const starRows = STAR_TABLE.map(([k, v]) => `<tr><td class="stars">${k}</td><td>${esc(v)}</td></tr>`).join('');
+  const starTable = `<table class="star-table"><thead><tr><th>星級</th><th>意思</th></tr></thead><tbody>${starRows}</tbody></table>`;
+  const starGuide = `<h4>星級怎麼算（${STAR_TABLE.length} 級）</h4>${starTable}`;
+  const flowOnly = plan.overviewMode === 'flow';
+  const flowHelp = diagramHelp('overview-flow-help', graphGuide + (flowOnly ? starGuide : ''));
+  let overview: string;
+  if (flowOnly) {
+    overview = `<div data-block="overview"><h3>分批流程圖（${plan.works.length} 項工作）${print ? '' : flowHelp.trigger}</h3>
+<div data-block="batches">${graph}</div>${print ? starGuide : flowHelp.content}</div>`;
+  } else {
+    const stages = computeStages(plan.works);
+    const finishes = computeFinishStages(plan.works);
+    const depLinks = (w: Work) => {
+      const a = (id: string) => `${link(`#${id}`, id, {'title': esc(workName(plan, id))})}`;
+      const now = w.dependsOn.filter((d) => !d.later).map((d) => (d.part ? `${a(d.id)}<span class="later">（部分）</span>` : a(d.id)));
+      const later = w.dependsOn.filter((d) => d.later).map((d) => a(d.id));
+      return `${now.join('、') || '—'}${later.length ? ` <span class="later">（串接：${later.join('、')}）</span>` : ''}`;
+    };
+    const parCell = (w: Work) =>
+      w.parallelWith.length ? w.parallelWith.map((id) => `${esc(workName(plan, id))} ${link(`#${id}`, `(${id})`, {'class': 'ref'})}`).join('、') : inline(w.parallelNote ?? '—');
+    const wRows = plan.works
+      .map((w) => `<tr><td class="code-col">${link(`#${w.id}`, w.id)}</td><td>${link(`#${w.id}`, esc(w.name))}${cardUpdate(plan,w.id)}</td><td class="stars">${stars(w.stars)}</td><td data-block="batches" class="batch ${stageClass(stages.get(w.id) ?? 1)}">${circled(stages.get(w.id) ?? 1)}</td><td class="batch ${stageClass(finishes.get(w.id) ?? 1)}">${circled(finishes.get(w.id) ?? 1)}</td><td>${depLinks(w)}</td><td>${parCell(w)}</td></tr>`)
+      .join('');
+    overview = `<table class="overview" data-block="overview"><thead><tr><th class="nowrap">代號</th><th>工作</th><th>難度</th><th class="nowrap">批次${tip(esc(STAGE_TIP), print)}</th><th class="nowrap">完成${tip(esc(FINISH_TIP), print)}</th><th class="nowrap">要等${tip(esc(WAIT_TIP), print)}</th><th>可同時做</th></tr></thead><tbody>${wRows}</tbody></table>
+${!print ? `<details><summary>分批流程圖（${plan.works.length} 項工作）${flowHelp.trigger}</summary>${graph}</details>${flowHelp.content}` : `<h3>分批流程圖${tip(graphGuide, print)}</h3>${graph}`}
+<details class="stars-box"${print ? ' open' : ''}><summary>星級怎麼算（${STAR_TABLE.length} 級）</summary>${starTable}</details>`;
+  }
   if(plan.po?.development)pages.push({id:'development-plan',nav:'開發計畫',group:'開始',body:developmentHtml(plan,resolveImage,reviewVersion(plan) ? embeddedPoHtml(plan, inline, print, { manifest, image: resolveImage }) : undefined, print)});
   pages.push({
     id: 'overview',
     nav: '工作總覽',
     group: '開始',
-    body: `${reviewVersion(plan) ? '<span id="po-premise"></span>' + (!crossPortNotes(plan).length ? '<span id="po-ports"></span>' : '') + (plan.po?.screens ?? []).map(s => '<span id="po-' + s.id + '"></span>').join('') : ''}<h2>工作總覽</h2><table class="overview" data-block="overview"><thead><tr><th class="nowrap">代號</th><th>工作</th><th>難度</th><th class="nowrap">批次${tip(esc(STAGE_TIP), print)}</th><th class="nowrap">完成${tip(esc(FINISH_TIP), print)}</th><th class="nowrap">要等${tip(esc(WAIT_TIP), print)}</th><th>可同時做</th></tr></thead><tbody>${wRows}</tbody></table>
-${!print ? `<details><summary>分批流程圖（${plan.works.length} 項工作）${flowHelp.trigger}</summary>${graph}</details>${flowHelp.content}` : `<h3>分批流程圖${tip(graphGuide, print)}</h3>${graph}`}
-<details class="stars-box"${print ? ' open' : ''}><summary>星級怎麼算（${STAR_TABLE.length} 級）</summary><table class="star-table"><thead><tr><th>星級</th><th>意思</th></tr></thead><tbody>${starRows}</tbody></table></details>`,
+    body: `${reviewVersion(plan) ? '<span id="po-premise"></span>' + (!crossPortNotes(plan).length ? '<span id="po-ports"></span>' : '') + (plan.po?.screens ?? []).map(s => '<span id="po-' + s.id + '"></span>').join('') : ''}<h2>工作總覽</h2>${overview}`,
   });
   if (specMap) pages.push({ id: 'spec-map', nav: '規格對照', group: '開始', body: specMap });
 
@@ -1481,7 +1517,7 @@ ${
     pages.push({ id: REFERENCE_APPENDIX_ID, nav: title, group: '附錄',
       body: ledgerSpecPage(plan, rules, coverage, print, appendixByDefault, title) });
   }
-  return pages;
+  return arrange(plan,pages,print);
 }
 
 function htmlSection(s: Section, basePath?: string): string {
@@ -1491,6 +1527,17 @@ function htmlSection(s: Section, basePath?: string): string {
   }${htmlSources(s.sources)}`;
 }
 
+const READING_CSS = `
+.reading-paths{list-style:none;padding:0;margin:0 0 var(--s4)}
+.reading-paths>li{display:grid;grid-template-columns:12em minmax(0,1fr);gap:var(--s3);margin:0;padding:var(--s3) var(--s2);border-top:var(--hairline) solid var(--line);break-inside:avoid}
+.reading-paths>li:last-child{border-bottom:var(--hairline) solid var(--line)}
+.reading-paths>li>div:first-child{font-size:var(--group);font-weight:var(--medium)}
+.reading-paths span{margin-right:var(--s2);font-variant-numeric:tabular-nums;color:var(--accent)}
+.reading-links{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s4);margin-top:var(--s1)}
+.reading-links a{font-weight:var(--medium);max-width:100%}
+.reading-links a::after{content:' →'}
+@media(max-width:860px){.reading-paths>li{grid-template-columns:minmax(0,1fr);gap:var(--s1);padding-inline:0}.reading-links a{padding-block:var(--s1)}}
+`;
 const CSS = `.card-rule-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s2);margin-block:var(--s2)}.card-rule-line>details{margin:0;min-width:0}.card-rule-line>details[open]{flex-basis:100%}.card-rule-list{max-width:min(52rem,94vw);max-height:85vh;overflow:auto;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:10px;padding:var(--s4)}.card-rule-list>button{float:right}.card-rule-list::backdrop{background:color-mix(in srgb,var(--ink) 33%,transparent)}
 .spec-map{margin-top:var(--s2)}.sm-sec{border:1px solid var(--line);border-radius:10px;margin:var(--s2) 0;overflow:hidden}.sm-sec.lv3{margin-left:var(--s4)}.sm-sec.lv4{margin-left:var(--s8)}.sm-sec.done{opacity:.6}.sm-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);padding:var(--s2) var(--s3);background:var(--soft)}.sm-head label{display:flex;align-items:center;gap:var(--s2);font-weight:var(--medium)}.sm-parent{font-size:var(--small);color:var(--muted)}.sm-open{font-size:var(--small);margin-left:auto}.sm-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line)}.sm-pair>div{padding:var(--s2) var(--s3);min-width:0}.sm-spec{border-right:1px solid var(--line)}.sm-lab{margin:0 0 var(--s1);font-size:var(--small);color:var(--muted)}.sm-pair blockquote{margin:0;padding:0;border:0;overflow-wrap:anywhere}.sm-pair p{margin:0 0 var(--s1);overflow-wrap:anywhere}.sm-ref{margin-top:var(--s2);padding:var(--s2) var(--s2);border:1px dashed var(--line);border-radius:8px}.sm-rel,.sm-note{margin:0;padding:var(--s2) var(--s3);border-top:1px solid var(--line);font-size:var(--small)}.sm-ref .sm-note{border:0;padding:var(--s1) 0 0}.sm-progress{font-size:var(--small);color:var(--muted)}.chip{display:inline-block;font-size:var(--small);padding:var(--s1) var(--s2);margin:var(--s1) var(--s1) var(--s1) 0;border-radius:6px;background:var(--soft)}.basis{display:inline-block;font-size:var(--small);padding:0 var(--s1);margin-left:var(--s1);border-radius:6px;background:var(--soft);white-space:nowrap}.badge{display:inline-block;font-size:var(--small);padding:0 var(--s1);margin-right:var(--s1);border-radius:6px;background:var(--soft);color:var(--ink)}.badge.warn,.badge.infer{background:var(--soft);color:var(--act)}.badge.miss{background:var(--soft);color:var(--act)}.badge.skip{background:var(--soft);color:var(--muted)}.miss{color:var(--act)}.scope-rows{table-layout:fixed;width:100%}.scope-rows td{overflow-wrap:anywhere}.scope-rows tr.skip td{color:var(--muted)}.scope-rows td.basis-col .basis{margin:var(--s1) var(--s1) var(--s1) 0;white-space:normal}.sm-record{margin-top:var(--s6);font-size:var(--small);color:var(--muted)}.sm-record summary{cursor:pointer}.code-ref{font-family:ui-monospace,monospace;font-size:var(--small);color:var(--muted)}
 
@@ -1736,6 +1783,7 @@ function planPager(): void {
     const target = id ? document.getElementById(id) : null;
     const page = target?.closest<HTMLElement>('.page') ?? (id ? null : pages[0]);
     if (!page) return false;
+    if(target?.closest('.question[hidden]'))document.getElementById('track-filters')?.dispatchEvent(new Event('track-reveal'));
     for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))
       if (!target || !dialog.contains(target)) dialog.close();
     // An actual origination row takes priority over other related rules, even when a question is shared.
@@ -2000,13 +2048,13 @@ export function renderHtml(
 <!-- ${GENERATED_MARK}；要修改請改 plan.json 後重跑 -->
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
-<style>${tokenCss}${CSS}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS + PO_MODEL_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
+<style>${tokenCss}${CSS}${trackings.has(plan)?trackingCss:''}${plan.readingGuide?.length ? READING_CSS : ''}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS + PO_MODEL_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
 ${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>
 <main>
 ${pageHtml}
 </main>
-${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchFlows.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
+${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>${trackings.has(plan)?'('+bindTracking.toString()+')();':''}(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchFlows.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
 `;
   } finally {
     editableMode = false;

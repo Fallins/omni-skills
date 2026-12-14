@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lintPlan } from '../../skills/plan-change/scripts/lint-plan.ts';
+import { uiCheck } from '../../skills/plan-change/scripts/plan-ui-check.ts';
 import { checkPlan, IMAGE_MAX_WIDTH, pdfSession, renderPlan, shareRepeatedImages, webpWidth } from '../../skills/plan-change/scripts/plan.ts';
 import {
   BLOCK_KINDS,
@@ -109,6 +110,28 @@ test('the fixture plan passes, and its markdown passes the layout lint', () => {
 test('rendering is deterministic', () => {
   assert.equal(renderMarkdown(plan()), renderMarkdown(plan()));
   assert.equal(renderHtml(plan()), renderHtml(plan()));
+});
+
+test('custom reading guide replaces only the default directions and links to the rendered plan', () => {
+  const p = plan();
+  p.readingGuide = [{ title: '接手開發', text: '先找畫面與前置工作。', links: [{ label: '工作總覽', target: 'overview' }] }];
+  assert.deepEqual(validatePlan(p, fixtureDir()), []);
+  const html = renderHtml(p);
+  const md = renderMarkdown(p, { planHref: 'demo.html' });
+  for (const output of [html, md, renderHtml(p, { print: true })]) {
+    assert.match(output, /接手開發/);
+    assert.match(output, /先找畫面與前置工作/);
+    assert.doesNotMatch(output, /PM、主管/);
+    assert.match(output, /定案/);
+  }
+  assert.match(md, /\[工作總覽\]\(demo\.html#overview\)/);
+  assert.match(html, /href="#overview">工作總覽<\/a>/);
+  assert.match(renderHtml(plan()), /PM、主管/);
+  assert.ok(!uiCheck(html).some(e => e.rule === 'reading-link-target'));
+  p.readingGuide[0].links[0].target = 'unknown-page';
+  assert.ok(uiCheck(renderHtml(p)).some(e => e.rule === 'reading-link-target'));
+  p.readingGuide[0].links[0].target = 'https://example.com';
+  assert.ok(validatePlan(p, fixtureDir()).some(e => e.path === 'readingGuide[0].links[0].target'));
 });
 
 test('codes are rejected in written text and diagrams; the script places them', () => {
@@ -362,6 +385,27 @@ test('parallel works are codes that must exist; a note is needed when there are 
   assert.ok(issuesOf((p) => (p.works[0].parallelWith = ['T9'])).some((i) => i.message.includes('沒有這項工作')));
   assert.ok(issuesOf((p) => (p.works[0].parallelWith = ['T1'])).some((i) => i.message.includes('不能和自己')));
   assert.ok(issuesOf((p) => (p.works[1].parallelNote = undefined)).some((i) => i.path === 'works[1].parallelWith'));
+});
+
+test('flow overview keeps the graph visible and puts all five levels after the diagram tips', () => {
+  const p = plan();
+  p.overviewMode = 'flow';
+  assert.deepEqual(validatePlan(p, fixtureDir()), []);
+  const page = (print: boolean) => renderHtml(p, { print }).split('id="overview" data-page="overview"')[1].split('<section class="page"')[0];
+  const html = page(false);
+  assert.doesNotMatch(html, /<details|<table class="overview"/);
+  assert.equal(html.match(/class="bf-card /g)?.length, p.works.length);
+  assert.match(html, /<h3>分批流程圖[^<]+<button[^>]+aria-controls="overview-flow-help"/);
+  const help = html.split('<dialog id="overview-flow-help"')[1].split('</dialog>')[0];
+  assert.match(help, /由上往下分批[\s\S]*<\/ul><h4>星級怎麼算（5 級）<\/h4>/);
+  assert.equal(help.match(/<td class="stars">/g)?.length, 5);
+  assert.equal(html.match(/星級怎麼算/g)?.length, 1);
+  const printed = page(true);
+  assert.match(printed, /id="overview-flow"[\s\S]*星級怎麼算/);
+  assert.doesNotMatch(printed, /<dialog|<table class="overview"/);
+  const md = renderMarkdown(p, { planHref: 'demo.html' });
+  assert.match(md, /\[開啟分批流程圖\]\(demo\.html#overview\)/);
+  assert.doesNotMatch(md, /\| 代號 \| 工作 \| 難度/);
 });
 
 test('tooltips, the collapsed star table and the gallery are rendered', () => {
