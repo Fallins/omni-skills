@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lintPlan } from '../../skills/plan-change/scripts/lint-plan.ts';
-import { checkPlan, pdfSession, renderPlan } from '../../skills/plan-change/scripts/plan.ts';
+import { checkPlan, IMAGE_MAX_WIDTH, pdfSession, renderPlan, shareRepeatedImages, webpWidth } from '../../skills/plan-change/scripts/plan.ts';
 import {
   BLOCK_KINDS,
   compressCodes,
@@ -622,6 +622,41 @@ test('embedded images are compressed to webp when that makes them smaller', () =
   assert.equal(embedImage(dir, () => ({ data: Buffer.from('j'), type: 'image/jpeg' }))('img/home.png'), `data:image/jpeg;base64,${Buffer.from('j').toString('base64')}`);
   assert.equal(embedImage(dir, () => { throw new Error('bad image'); })('img/home.png'), 'data:image/png;base64,cG5n');
   assert.equal(embedImage(dir)('img/home.png'), 'data:image/png;base64,cG5n');
+});
+
+test('WebP 只有比最大寬度寬時才重轉縮小', () => {
+  const dir = fixtureDir();
+  const webp = (width: number) => {
+    const b = Buffer.alloc(40);
+    b.write('RIFF', 0, 'ascii'); b.write('WEBP', 8, 'ascii'); b.write('VP8X', 12, 'ascii');
+    b.writeUIntLE(width - 1, 24, 3); b.writeUIntLE(99, 27, 3);
+    return b;
+  };
+  assert.equal(webpWidth(webp(10688)), 10688);
+  assert.equal(webpWidth(Buffer.from('not an image at all, just padding....')), 0);
+  writeFileSync(join(dir, 'img', 'wide.webp'), webp(IMAGE_MAX_WIDTH + 1));
+  writeFileSync(join(dir, 'img', 'narrow.webp'), webp(IMAGE_MAX_WIDTH));
+  const calls: string[] = [];
+  const image = embedImage(dir, (path) => { calls.push(path); return { data: Buffer.from('w'), type: 'image/webp' }; });
+  assert.equal(image('img/wide.webp'), `data:image/webp;base64,${Buffer.from('w').toString('base64')}`);
+  assert.equal(image('img/narrow.webp'), `data:image/webp;base64,${webp(IMAGE_MAX_WIDTH).toString('base64')}`);
+  assert.equal(calls.length, 1);
+});
+
+test('重複的內嵌圖只留一份，由腳本補回 src', () => {
+  const a = 'data:image/webp;base64,QUFB';
+  const b = 'data:image/png;base64,QkJC';
+  const html = `<body><img src="${a}" alt="1"><p><img src="${b}" alt="2"></p><button data-ui="thumbnail"><span>3</span><img src="${a}" alt="3"></button><img src="x.png"><script>later()</script></body>`;
+  const out = shareRepeatedImages(html);
+  assert.equal(out.split(a).length - 1, 1);
+  assert.ok(out.includes(`<img src="${b}" alt="2">`));
+  assert.equal((out.match(/<img data-plan-img="0"/g) ?? []).length, 2);
+  // 腳本放在縮圖按鈕外、頁尾其他腳本之前；沒有其他腳本時放在 </body> 前。
+  assert.ok(out.includes('<img data-plan-img="0" alt="3"></button>'));
+  assert.ok(out.indexOf('<img src="x.png">') < out.indexOf('data-plan-img]'));
+  assert.ok(out.indexOf('data-plan-img]') < out.indexOf('later()'));
+  assert.equal(shareRepeatedImages(`<img src="${a}"><img src="${b}">`), `<img src="${a}"><img src="${b}">`);
+  assert.ok(shareRepeatedImages(`<body><img src="${a}"><img src="${a}"></body>`).endsWith(';</script></body>'));
 });
 
 test('plan.ts 經由符號連結執行時照樣跑（例如裝在 ~/.claude/skills 下）', async () => {

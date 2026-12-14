@@ -259,8 +259,10 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
           if (el !== g && (cls(el,'rule-row') || cls(el,'card-rule-line') || cls(el,'ui-panel') || has(el,'data-card-rule-children'))) return;
           gallery ||= cls(el,'review-media');
           if (gallery && el.tag==='img') {
-            if (parentImages.has(el.attrs.src)) fail('inherited-image',g,'子組重複顯示母組的圖片');
-            images.add(el.attrs.src);
+            // 重複的內嵌圖改用 data-plan-img 指向共用清單（shareRepeatedImages），同一個編號就是同一張圖。
+            const key = el.attrs.src ?? 'shared:' + el.attrs['data-plan-img'];
+            if (parentImages.has(key)) fail('inherited-image',g,'子組重複顯示母組的圖片');
+            images.add(key);
           }
           for (const child of el.children) visit(child,gallery);
         }

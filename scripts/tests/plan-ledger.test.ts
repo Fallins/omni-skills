@@ -259,7 +259,9 @@ test('isolated image manifests feed validation and rendering; originals and exac
   assert.equal((group.match(/class="shot"/g) ?? []).length, 2);
   assert.ok(group.includes('規格原圖 · 月份標示') && group.includes('對應設計稿 · design'));
   assert.ok(!group.includes(' · older') && !group.includes(' · unrelated'));
-  assert.ok(group.includes('data:image/png;base64,' + dot.toString('base64')));
+  // 兩張圖內容相同，HTML 只內嵌一份，兩個縮圖都指向共用清單。
+  assert.equal((group.match(/<img data-plan-img="\d+"/g) ?? []).length, 2);
+  assert.equal(html.split('data:image/png;base64,' + dot.toString('base64')).length - 1, 1);
   assert.equal(readFileSync(join(dir, 'images.json'), 'utf8'), original);
   assert.equal(loadManifest(dir).length, 1);
   assert.equal(loadManifest(dir, p.imageManifest).length, 4);

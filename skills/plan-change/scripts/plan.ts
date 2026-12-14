@@ -144,6 +144,18 @@ const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'imag
 /** 內嵌前可以壓縮的格式；同一張圖每次轉出來都一樣。 */
 const COMPRESSIBLE = new Set(['.png', '.jpg', '.jpeg']);
 export const IMAGE_QUALITY = 82;
+/** 內嵌圖的最大寬度（px）；更寬的圖縮到這個寬度，閱讀與燈箱放大都夠用。 */
+export const IMAGE_MAX_WIDTH = 1600;
+
+/** 從 WebP 檔頭讀寬度；讀不出來回傳 0。 */
+export function webpWidth(bytes: Buffer): number {
+  if (bytes.length < 30 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') return 0;
+  const chunk = bytes.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') return 1 + bytes.readUIntLE(24, 3);
+  if (chunk === 'VP8 ') return bytes.readUInt16LE(26) & 0x3fff;
+  if (chunk === 'VP8L') return (bytes.readUInt32LE(21) & 0x3fff) + 1;
+  return 0;
+}
 
 /**
  * 壓縮工具：回傳壓縮後的內容與 MIME 類型；沒有 ImageMagick 時 findCompressor 回傳 undefined，圖片照原檔內嵌。
@@ -158,9 +170,11 @@ export function findCompressor(target: 'html' | 'print' = 'html'): Compressor | 
     return undefined;
   }
   const run = (args: string[]) => execFileSync('magick', args, { maxBuffer: 256 * 1024 * 1024 });
+  // 只縮不放大：比 IMAGE_MAX_WIDTH 寬的圖等比例縮到這個寬度。
+  const resize = ['-resize', `${IMAGE_MAX_WIDTH}x>`];
   return target === 'html'
-    ? (path) => ({ data: run([path, '-strip', '-quality', String(IMAGE_QUALITY), 'webp:-']), type: 'image/webp' })
-    : (path) => ({ data: run([path, '-strip', '-background', 'white', '-flatten', '-quality', String(IMAGE_QUALITY), 'jpeg:-']), type: 'image/jpeg' });
+    ? (path) => ({ data: run([path, '-strip', ...resize, '-quality', String(IMAGE_QUALITY), 'webp:-']), type: 'image/webp' })
+    : (path) => ({ data: run([path, '-strip', ...resize, '-background', 'white', '-flatten', '-quality', String(IMAGE_QUALITY), 'jpeg:-']), type: 'image/jpeg' });
 }
 
 /** 規格附圖經過外部文件匯入；只接受檔頭與副檔名一致的點陣圖。 */
@@ -195,7 +209,7 @@ export function localReviewImages(dir: string, fallback: ReturnType<typeof embed
 
 /**
  * 把計畫旁的圖片換成 data URI，HTML 單檔就看得到圖（預覽器常用 srcdoc 載入，相對路徑會失效）。
- * 有 compress 時，PNG／JPEG 先壓縮再內嵌，轉完比較大就用原檔。
+ * 有 compress 時，PNG／JPEG 先壓縮再內嵌；WebP 已壓縮過，只有比 IMAGE_MAX_WIDTH 寬時才重轉縮小。轉完比較大就用原檔。
  */
 export function embedImage(dir: string, compress?: Compressor): (src: string, rasterOnly?: boolean) => string {
   const cache = new Map<string, string>();
@@ -219,7 +233,8 @@ export function embedImage(dir: string, compress?: Compressor): (src: string, ra
     }
     let small: { data: Buffer; type: string } | undefined;
     try {
-      small = compress && COMPRESSIBLE.has(ext) ? compress(path) : undefined;
+      const wide = ext === '.webp' && webpWidth(original) > IMAGE_MAX_WIDTH;
+      small = compress && (COMPRESSIBLE.has(ext) || wide) ? compress(path) : undefined;
     } catch {
       // 轉不了（檔案壞掉或格式不支援）就用原檔
     }
@@ -227,6 +242,35 @@ export function embedImage(dir: string, compress?: Compressor): (src: string, ra
     cache.set(cacheKey, uri);
     return uri;
   };
+}
+
+/**
+ * 同一張內嵌圖在 HTML 出現兩次以上時只留一份：重複的 <img> 改用 data-plan-img 指向共用清單，
+ * 頁尾互動腳本之前的一段腳本再補回 src。燈箱等互動是點擊時才讀 src，不受影響。印 PDF 的版本不套用。
+ */
+export function shareRepeatedImages(html: string): string {
+  const pattern = /<img src="(data:image\/[a-z+]+;base64,[A-Za-z0-9+/]+=*)"/g;
+  const counts = new Map<string, number>();
+  for (const m of html.matchAll(pattern)) counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
+  const shared: string[] = [];
+  const index = new Map<string, number>();
+  for (const [uri, n] of counts) if (n > 1) index.set(uri, shared.push(uri) - 1);
+  if (!shared.length) return html;
+  let last = -1;
+  const out = html.replace(pattern, (whole, uri: string, offset: number) => {
+    const i = index.get(uri);
+    if (i === undefined) return whole;
+    last = offset;
+    return `<img data-plan-img="${i}"`;
+  });
+  if (last < 0) return html;
+  // 放在最後一張共用圖之後的第一個 <script> 前（頁尾互動腳本在它之後才綁定），沒有就放在 </body> 前；
+  // 不緊貼在圖後面，避免落進縮圖按鈕等有固定結構的元素裡。
+  const after = out.indexOf('>', out.lastIndexOf('<img data-plan-img="')) + 1;
+  const next = out.indexOf('<script', after);
+  const at = next >= 0 ? next : (out.lastIndexOf('</body>') >= after ? out.lastIndexOf('</body>') : out.length);
+  const script = `<script>(function(m){for(const i of document.querySelectorAll('img[data-plan-img]'))i.src=m[+i.dataset.planImg]})(${JSON.stringify(shared)});</script>`;
+  return out.slice(0, at) + script + out.slice(at);
 }
 
 /**
@@ -304,9 +348,10 @@ export function renderPlan(
   const violations = [html, ...(printed ? [printed] : [])].flatMap((candidate,i) =>
     uiCheck(candidate, {print: i === 1}).map(issue => ({...issue, path:(i?'print':'html')+'#'+issue.page+' '+issue.selector,message:issue.rule+' · '+issue.text})));
   if (violations.length) return {...check,ok:false,errors:violations,files:[]};
+  const output = shareRepeatedImages(html);
   if (csv) files.push(csv.file);
   if(immutable) {
-    if(opts.pdf || readFileSync(files[0],'utf8')!==markdown || readFileSync(files[1],'utf8')!==html || (csv && (!existsSync(csv.file) || readFileSync(csv.file,'utf8')!==csv.text)))
+    if(opts.pdf || readFileSync(files[0],'utf8')!==markdown || readFileSync(files[1],'utf8')!==output || (csv && (!existsSync(csv.file) || readFileSync(csv.file,'utf8')!==csv.text)))
       return {...check,ok:false,errors:[{path,message:'封存版本與渲染結果不符；請在隔離目錄核對'}],files:[]};
     return {...check,files};
   }
@@ -314,7 +359,7 @@ export function renderPlan(
     return { ...check, ok: false, files: [], errors: [{ path, message: '計畫內容在產出期間已變動，請重跑 render' }] };
   }
   writeFileSync(files[0], markdown);
-  writeFileSync(files[1], html);
+  writeFileSync(files[1], output);
   if (csv) writeFileSync(csv.file, csv.text);
   if (printed !== undefined) {
     const printPath = `${base}.print.html`;

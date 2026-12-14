@@ -66,6 +66,10 @@ test('ui-check compares rendered source order and parent images independently',(
   assert.ok(uiCheck(reversed).some(x=>x.rule==='source-group-order'));
   assert.ok(uiCheck(list(b+a)).some(x=>x.rule==='source-group-order'));
   assert.ok(uiCheck(list(a+group('b','a','x.png'))).some(x=>x.rule==='inherited-image'));
+  // 共用的內嵌圖沒有 src，用 data-plan-img 編號判斷是不是同一張。
+  const shared=(id:string,parent:string,n:string)=>'<section data-source-group="'+id+'" data-source-parent="'+parent+'"><figure class="review-media"><img data-plan-img="'+n+'"></figure></section>';
+  assert.deepEqual(uiCheck(list(shared('a','','0')+shared('b','a','1'))),[]);
+  assert.ok(uiCheck(list(shared('a','','0')+shared('b','a','0'))).some(x=>x.rule==='inherited-image'));
 });
 
 
