@@ -14,12 +14,13 @@ import { READER_LABELS as R, highlightPseudo, dialog, dialogTool, filterButton, 
  */
 import type { Api, Plan, PlanIssue, Work } from './plan-schema.ts';
 import { apiPath } from './plan-schema.ts';
-import type { ApiSnapshots, PoCopy, PoEntity, PoField, PoFlow, PoLogic, PoMark, PoPortNote, PoRule, PoSection, Port } from './plan-po.ts';
+import type { ApiSnapshots, PoComposition, PoCopy, PoEntity, PoField, PoFlow, PoLogic, PoMark, PoPortNote, PoRule, PoSection, Port } from './plan-po.ts';
 import {
   ACTOR_LABEL, stageCoverage,
   partitionCopy,
   EVIDENCE_LABEL,
   FETCH_LABEL,
+  COMPOSITION_LABEL,
   FLOW_ACTORS,
   GAP_KIND_LABEL,
   NOTE_KINDS,
@@ -1046,12 +1047,56 @@ export function workPoScope(plan: Plan, w: Work) {
   };
 }
 
-/** model 卡的「model 規格」：負責的資料、介面定義與每個欄位在本卡的來源 */
+const CMP_NO = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+const cmpNo = (n: number) => CMP_NO[n - 1] ?? String(n);
+
+/** 資料組成圖：左邊資料來源（含欄位）、中間 model 記住與整理什麼、右邊畫面拿到的資料 */
+export function compositionHtml(plan: Plan, c: PoComposition, opts: { inline: Inline; print: boolean }): string {
+  const { p, chip } = htmlCtx(plan, opts);
+  const fields = (list: string[]) => list.map(x => '<code>' + esc(x) + '</code>').join(' ');
+  const src = c.sources.map((x, i) => '<li class="cmp-src k-' + x.kind + '"><div class="cmp-head"><span class="cmp-no">' + cmpNo(i + 1) + '</span><b>' + esc(x.name) + '</b>' +
+    (x.writes ? '<span class="cmp-w">會寫回</span>' : '') + '</div><div class="cmp-meta">' + esc(COMPOSITION_LABEL[x.kind]) +
+    (x.from ? '：' + p(x.from) : '') + (x.apis?.length ? ' ' + x.apis.map(a => chip(a)).join(' ') : '') + '</div>' +
+    (opts.print ? '<div class="cmp-fields">' + fields(x.fields) + '</div>' :
+      '<details class="cmp-fields"><summary>欄位（' + x.fields.length + '）</summary>' + fields(x.fields) + '</details>') + '</li>').join('');
+  const group = (title: string, list: string[]) => list.length ? '<p class="cmp-lab">' + title + '</p><ul>' + list.map(x => '<li>' + p(x) + '</li>').join('') + '</ul>' : '';
+  const out = c.outputs.map(o => '<li class="cmp-out"><b>' + esc(o.name) + '</b><div class="cmp-meta">來自 ' + o.from.map(cmpNo).join('') + '</div></li>').join('');
+  const kinds = [...new Set(c.sources.map(x => x.kind))];
+  return '<figure class="cmp" data-card-composition="' + esc(c.work) + '"><div class="cmp-grid">' +
+    '<div class="cmp-col"><p class="cmp-title">資料來源</p><ol>' + src + '</ol></div><div class="cmp-arrow" aria-hidden="true">→</div>' +
+    '<div class="cmp-col cmp-model"><p class="cmp-title">' + esc(c.model) + '</p>' + group('記住的選取', c.keeps) + group('清空時機', c.clears) + group('整理', c.derives) + '</div>' +
+    '<div class="cmp-arrow" aria-hidden="true">→</div><div class="cmp-col"><p class="cmp-title">畫面拿到的</p><ul>' + out + '</ul></div></div>' +
+    '<figcaption>' + kinds.map(k => '<span class="cmp-key k-' + k + '">' + esc(COMPOSITION_LABEL[k]) + '</span>').join('') +
+    (c.note ? '<span class="cmp-note">' + p(c.note) + '</span>' : '') + '</figcaption></figure>';
+}
+
+export function compositionMarkdown(plan: Plan, c: PoComposition, planHref = ''): string[] {
+  const api = (id: string) => `[API ${id}](${planHref}#api-${id.slice(1)})`;
+  const out = ['#### 資料組成', '', '**' + c.model + '**' + (c.note ? '　' + c.note : ''), '', '資料來源：', ''];
+  c.sources.forEach((x, i) => {
+    out.push(`${i + 1}. **${x.name}**：${COMPOSITION_LABEL[x.kind]}${x.from ? '，' + x.from : ''}${x.apis?.length ? '，' + x.apis.map(api).join('、') : ''}${x.writes ? '，會寫回' : ''}`);
+    let line = '';
+    for (const fld of x.fields.map(v => '`' + v + '`')) {
+      if (line && (line + '、' + fld).length > 100) { out.push('   - 欄位：' + line); line = fld; }
+      else line = line ? line + '、' + fld : fld;
+    }
+    if (line) out.push('   - 欄位：' + line);
+  });
+  out.push('');
+  for (const [title, list] of [['記住的選取', c.keeps], ['清空時機', c.clears], ['整理', c.derives]] as const)
+    if (list.length) out.push(title + '：', '', ...list.map(x => '- ' + x), '');
+  out.push(...mdTable(['畫面拿到的', '來自'], c.outputs.map(o => [o.name, o.from.map(n => '來源 ' + n).join('、')])), '');
+  return out;
+}
+
+/** model 卡的「model 規格」：資料組成、負責的資料、介面定義與每個欄位在本卡的來源 */
 export function workModelHtml(plan: Plan, w: Work, opts: { inline: Inline; print: boolean }): string {
   const po = plan.po;
   if (!po) return '';
+  const comp = po.compositions?.find(c => c.work === w.id);
+  const compHtml = comp ? '<h4>資料組成</h4>' + compositionHtml(plan, comp, opts) : '';
   const data = po.dataNeeds.filter(d => d.works?.includes(w.id));
-  if (!data.length) return '';
+  if (!data.length) return compHtml;
   const { workName, typeText } = lookup(plan);
   const { p, chip, entRef } = htmlCtx(plan, opts);
   const dataTable = '<table class="work-model-data"><thead><tr><th>資料</th><th>取得時機</th><th>更新與失效</th><th>取不到時</th><th>用到的 model</th></tr></thead><tbody>' +
@@ -1079,16 +1124,18 @@ export function workModelHtml(plan: Plan, w: Work, opts: { inline: Inline; print
     (e.kind === 'entity' ? '<table><thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>缺值處理</th><th>本卡來源</th></tr></thead><tbody>' +
       (e.fields ?? []).map(f => fieldRow(e, f)).join('') + (e.variants ?? []).flatMap(v => v.fields.map(f => fieldRow(e, f, v.when))).join('') + '</tbody></table>' :
       '<p>' + (e.values ?? []).map(v => '<code>' + esc(v.code) + '</code> ' + esc(v.name)).join('、') + '</p>') + '</article>').join('');
-  return '<h4>本卡負責的資料</h4>' + dataTable + '<h4>model 介面與欄位</h4>' + models;
+  return compHtml + '<h4>本卡負責的資料</h4>' + dataTable + '<h4>model 介面與欄位</h4>' + models;
 }
 
 export function workModelMarkdown(plan: Plan, w: Work, planHref = ''): string[] {
   const po = plan.po;
   if (!po) return [];
+  const comp = po.compositions?.find(c => c.work === w.id);
+  const compMd = comp ? compositionMarkdown(plan, comp, planHref) : [];
   const data = po.dataNeeds.filter(d => d.works?.includes(w.id));
-  if (!data.length) return [];
+  if (!data.length) return compMd;
   const { byId, typeText, workName } = lookup(plan);
-  const out = ['#### model 規格', '', ...mdTable(['資料', '取得時機', '更新與失效', '取不到時', '用到的 model'],
+  const out = [...compMd, '#### model 規格', '', ...mdTable(['資料', '取得時機', '更新與失效', '取不到時', '用到的 model'],
     data.map(d => [d.name + '：' + d.meaning, d.timing.map(t => FETCH_LABEL[t]).join('、'), d.refresh, d.onError, d.entities.map(id => byId.get(id)?.code ?? id).join('、')]))];
   for (const e of workModels(plan, data)) {
     out.push('**`' + e.code + '` ' + e.name + '**　' + e.description, '', '```ts', tsInterface(plan, e), '```', '');
@@ -1470,6 +1517,13 @@ svg .apichip{cursor:pointer}svg .apichip rect{fill:var(--soft);stroke:var(--line
 export const PO_CSS = `
 .po-work details.pw{border:1px solid var(--line,var(--line));border-radius:8px;margin:var(--s2) 0;padding:0 var(--s3)}.po-work details.pw>summary{cursor:pointer;padding:var(--s2) 0;font-weight:var(--medium)}.po-work .pw-body{padding:0 0 var(--s2)}.po-work a.chip{text-decoration:none}.po .home{font-size:var(--small);font-weight:var(--normal);margin-left:var(--s1)}.po-work .pw-note{display:grid;grid-template-columns:auto auto 1fr;gap:var(--s1);align-items:start;margin:var(--s1) 0}.po-work .pw-note .note{margin:0}
 .po{--blue:var(--muted);--err:var(--act)}
+.cmp{margin:var(--s2) 0 var(--s4)}.cmp-grid{display:grid;grid-template-columns:minmax(0,1.25fr) auto minmax(0,1fr) auto minmax(0,.85fr);gap:var(--s2);align-items:stretch}.cmp-col{min-width:0}.cmp-col>ol,.cmp-col>ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--s2)}.cmp-title{margin:0 0 var(--s2);font-size:var(--small);color:var(--muted)}.cmp-arrow{align-self:center;color:var(--muted);font-size:1.25em}
+.cmp-src,.cmp-out{border:1px solid var(--line);border-radius:8px;padding:var(--s2) var(--s3);overflow-wrap:anywhere}.cmp-src.k-api{border-left:4px solid var(--accent)}.cmp-src.k-passed{border-style:dashed;border-left:4px dashed var(--muted)}.cmp-src.k-local,.cmp-src.k-platform{background:var(--soft)}
+.cmp-head{display:flex;gap:var(--s1);align-items:baseline;flex-wrap:wrap}.cmp-no{color:var(--muted)}.cmp-w{font-size:var(--small);color:var(--act);border:1px solid var(--line);border-radius:6px;padding:0 var(--s1)}.cmp-meta{font-size:var(--small);color:var(--muted);margin-top:var(--s1)}.cmp-meta .api-chip{white-space:nowrap}
+.cmp details.cmp-fields{margin:var(--s1) 0 0;padding:0;border:0;background:none}.cmp details.cmp-fields>summary{padding:0;font-size:var(--small);font-weight:var(--normal);border:0;margin:0}.cmp .cmp-fields code{display:inline-block;font-size:var(--small);margin:var(--s1) var(--s1) 0 0}
+.cmp-model{border:1px solid var(--ink);border-radius:10px;padding:var(--s2) var(--s3)}.cmp-model .cmp-title{color:var(--ink);font-weight:var(--medium);font-size:inherit}.cmp-model .cmp-lab{margin:var(--s2) 0 var(--s1);font-size:var(--small);color:var(--muted)}.cmp-model ul{margin:0;padding-left:var(--s4)}
+.cmp figcaption{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);margin-top:var(--s2)}.cmp-key::before{content:'';display:inline-block;width:1.4em;height:.8em;margin-right:var(--s1);border:1px solid var(--line);border-radius:3px;vertical-align:middle}.cmp-key.k-api::before{border-left:4px solid var(--accent)}.cmp-key.k-passed::before{border-style:dashed;border-left:4px dashed var(--muted)}.cmp-key.k-local::before,.cmp-key.k-platform::before{background:var(--soft)}.cmp-note{flex-basis:100%}
+@media (max-width:760px){.cmp-grid{grid-template-columns:minmax(0,1fr)}.cmp-arrow{transform:rotate(90deg);justify-self:center}}
 .po .sub{color:var(--muted);font-size:var(--small)}.po .warn{color:var(--warn)}
 .po .lbl{font-size:var(--small);color:var(--muted);font-weight:var(--medium);margin:var(--s2) 0 var(--s1)}
 .po .zh{color:var(--muted);font-size:var(--small);margin-left:var(--s1)}

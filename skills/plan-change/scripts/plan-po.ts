@@ -114,6 +114,41 @@ export interface PoDataNeed {
 export const DATA_ORIGINS = ['api', 'frontend', 'platform'] as const;
 export const DATA_ORIGIN_LABEL: Record<(typeof DATA_ORIGINS)[number], string> = { api: '後端接口', frontend: '前端狀態，不呼叫接口', platform: '沿用平台既有資料' };
 
+/** model 資料組成的來源種類 */
+export const COMPOSITION_KINDS = ['api', 'passed', 'local', 'platform'] as const;
+export const COMPOSITION_LABEL: Record<(typeof COMPOSITION_KINDS)[number], string> = {
+  api: '本 model 呼叫的接口',
+  passed: '開啟時由上層傳入',
+  local: '本機儲存',
+  platform: '平台既有資料',
+};
+
+export interface PoCompositionSource {
+  name: string;
+  kind: (typeof COMPOSITION_KINDS)[number];
+  /** 資料原本來自哪些接口；kind 為 api 時必填，passed 時寫上層取得它用的接口 */
+  apis?: string[];
+  /** 用到的接口欄位或本機資料項 */
+  fields: string[];
+  /** passed、platform：誰提供，例如「頁面用事件市場 model 取得後傳入」 */
+  from?: string;
+  /** model 也會寫回這個來源，例如送單、存快捷金額 */
+  writes?: boolean;
+}
+
+/** model 卡的資料組成：資料來源 → model（記住、清空、整理）→ 畫面拿到的資料 */
+export interface PoComposition {
+  work: string;
+  model: string;
+  sources: PoCompositionSource[];
+  keeps: string[];
+  clears: string[];
+  derives: string[];
+  /** from 是 sources 的序號，從 1 開始 */
+  outputs: { name: string; from: number[] }[];
+  note?: string;
+}
+
 export const RULE_OWNERS = ['fe', 'be', 'both'] as const;
 export const OWNER_LABEL: Record<(typeof RULE_OWNERS)[number], string> = { fe: '前端負責', be: '後端負責', both: '前後端一起' };
 
@@ -260,6 +295,8 @@ export interface PoSection {
   screens: PoScreen[];
   entities: PoEntity[];
   dataNeeds: PoDataNeed[];
+  /** model 卡的資料組成圖，每張卡最多一份 */
+  compositions?: PoComposition[];
   rules: PoRule[];
   flows: PoFlow[];
   logic: PoLogic[];
@@ -340,6 +377,7 @@ export const PO_WARNING_CODES = {
   'api-field-unverified': 'ask',
   'copy-owner-unverified': 'ask',
   'stage-no-real': 'fix',
+  'composition-source-unused': 'fix',
   'snapshot-missing': 'snapshot',
   'snapshot-stale': 'snapshot',
 } as const;
@@ -647,6 +685,45 @@ export function checkPo(plan: PoCheckPlan, opts: { manifest?: Pick<ImageEntry, '
       warn(`${at}.origin`, `「${d.name}」標成前端狀態，但欄位有接口對照`, 'data-origin-mismatch', d.id);
     if ((po as { presentationVersion?: number }).presentationVersion && (d?.screens?.length ?? 0) > 1 && !d?.plain) warn(`${at}.plain`, `「${d.name}」用在多個畫面，請補一句白話說明`, 'data-plain-missing', d.id);
     if (/(沒有|還沒|尚未|未)定義/.test(d?.onError ?? '')) warn(`${at}.onError`, `「${d.name}」取不到時畫面怎麼辦還沒定；列成待確認問題`, 'data-error-undefined', d.id);
+  });
+  const compWorks = new Set<string>();
+  arr('po.compositions', po.compositions, false).forEach((c, i) => {
+    const at = `po.compositions[${i}]`;
+    if (!works.has(c?.work)) err(`${at}.work`, `工作卡 ${c?.work} 不存在`);
+    else if (compWorks.has(c.work)) err(`${at}.work`, `${c.work} 已有資料組成`);
+    compWorks.add(c?.work);
+    text(`${at}.model`, c?.model);
+    text(`${at}.note`, c?.note, { optional: true });
+    const sources = arr(`${at}.sources`, c?.sources);
+    if (!sources.length) err(`${at}.sources`, '至少一個資料來源');
+    sources.forEach((src, j) => {
+      const sp = `${at}.sources[${j}]`;
+      text(`${sp}.name`, src?.name);
+      oneOf(`${sp}.kind`, src?.kind, COMPOSITION_KINDS);
+      const list = arr(`${sp}.apis`, src?.apis, false);
+      list.forEach((x) => !apis.has(x) && err(`${sp}.apis`, `接口 ${x} 不存在`));
+      if (src?.kind === 'api' && !list.length) err(`${sp}.apis`, '本 model 呼叫的接口要寫接口編號');
+      if ((src?.kind === 'passed' || src?.kind === 'platform') && !src.from) err(`${sp}.from`, '要寫誰提供這份資料');
+      text(`${sp}.from`, src?.from, { optional: true });
+      const fields = arr(`${sp}.fields`, src?.fields);
+      if (!fields.length) err(`${sp}.fields`, '至少一個欄位');
+      fields.forEach((x, k) => text(`${sp}.fields[${k}]`, x, { ids: false }));
+      if (!(c?.outputs ?? []).some((o) => o?.from?.includes(j + 1))) warn(sp, `「${src?.name}」沒有用在任何畫面資料`, 'composition-source-unused', `${c?.work}.${j + 1}`);
+    });
+    for (const k of ['keeps', 'derives'] as const) {
+      const list = arr(`${at}.${k}`, c?.[k]);
+      if (!list.length) err(`${at}.${k}`, '至少一項');
+      list.forEach((x, n) => text(`${at}.${k}[${n}]`, x));
+    }
+    arr(`${at}.clears`, c?.clears).forEach((x, n) => text(`${at}.clears[${n}]`, x));
+    const outputs = arr(`${at}.outputs`, c?.outputs);
+    if (!outputs.length) err(`${at}.outputs`, '至少一項畫面資料');
+    outputs.forEach((o, j) => {
+      text(`${at}.outputs[${j}].name`, o?.name);
+      const from = arr(`${at}.outputs[${j}].from`, o?.from);
+      if (!from.length) err(`${at}.outputs[${j}].from`, '至少一個來源');
+      from.forEach((n) => (!Number.isInteger(n) || n < 1 || n > sources.length) && err(`${at}.outputs[${j}].from`, `來源序號 ${n} 不存在`));
+    });
   });
   for (const sc of screensList) if (!dataNeeds.some((d) => d?.screens?.includes(sc?.id))) warn('po.dataNeeds', `畫面「${sc?.name}」沒有任何資料需求`, 'screen-no-data', String(sc?.id));
 
