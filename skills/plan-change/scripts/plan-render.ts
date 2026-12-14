@@ -214,6 +214,12 @@ function sentences(...parts: (string | undefined)[]): string {
 }
 
 /** 可同時做：「名稱 (代號)」；withNote 時接上補充。 */
+/** 表格裡列工作卡：放得下就列名稱，卡太多時改列代號區間，維持欄寬上限。 */
+function workCell(plan: Plan, ids: string[]): string {
+  const names = ids.map((id) => workName(plan, id)).join('、');
+  return [...names].length <= 60 ? names : compressCodes(ids).join('、');
+}
+
 function parallelText(plan: Plan, w: Work, withNote: boolean, name = (id: string) => `${workName(plan, id)} (${id})`): string {
   const list = w.parallelWith.map(name).join('、');
   if (!list) return w.parallelNote ?? '—';
@@ -324,7 +330,7 @@ function renderPlanMarkdown(plan: Plan, opts: { resourceWarnings?: PlanIssue[]; 
 
   push(`## 附錄 ${letter('requirements')}　需求對照`, '', '| 代號 | 需求 | 預期結果 | 負責的工作 |', '|---|---|---|---|');
   for (const r of plan.requirements) {
-    const works = r.worksNote ?? r.works.map((id) => workName(plan, id)).join('、');
+    const works = r.worksNote ?? workCell(plan, r.works);
     push(`| ${r.id} | ${mdCell(r.name)} | ${mdCell(r.expected)} | ${mdCell(works)} |`);
   }
   push('');
@@ -351,7 +357,7 @@ function mdQuestionTable(plan: Plan): string[] {
     plan.ledger ? '| 問題 | 問誰 | 卡住哪些工作 | 追蹤 |' : '| 問題 | 問誰 | 卡住哪些工作 |',
     plan.ledger ? '|---|---|---|---|' : '|---|---|---|',
     ...ordered(plan).map((q) => {
-      const blocks = q.review?.blockedStep ?? (q.blocks.map((id) => workName(plan, id)).join('、') || q.blocksNote || '');
+      const blocks = q.review?.blockedStep ?? (workCell(plan, q.blocks) || q.blocksNote || '');
       const contact = q.review?.contacts?.map(c => c.who + (c.when ? '（' + c.when + '）' : '')).join(' → ') ?? q.who;
       return `| ${q.id}：${mdCell(q.ask)}（${IMPACT_LABEL[q.impact]}） | ${mdCell(contact)} | ${mdCell(blocks)} |${plan.ledger ? ` [看附錄](#${q.id}) |` : ''}`;
     }),
@@ -500,9 +506,12 @@ export function renderSharedMarkdown(plan: Plan, part: string = 'plan', opts: { 
 
 /** 總表的「要等」：開工前要等的列代號，只等一部分的標「部分」，串接時才要的放括號。 */
 function depCodes(w: Work): string {
-  const now = w.dependsOn.filter((d) => !d.later).map((d) => (d.part ? `${d.id}（部分）` : d.id));
-  const later = w.dependsOn.filter((d) => d.later).map((d) => d.id);
-  return [now.join('、') || '—', later.length ? `（串接：${later.join('、')}）` : ''].join('');
+  // 等 4 張以上時連號合併成區間，避免總表欄位過長
+  const codes = (ids: string[]) => (ids.length >= 4 ? compressCodes(ids) : ids);
+  const hard = codes(w.dependsOn.filter(isHard).map((d) => d.id));
+  const part = codes(w.dependsOn.filter((d) => d.part).map((d) => d.id)).map((id) => `${id}（部分）`);
+  const later = codes(w.dependsOn.filter((d) => d.later).map((d) => d.id));
+  return [[...hard, ...part].join('、') || '—', later.length ? `（串接：${later.join('、')}）` : ''].join('');
 }
 
 /** 卡片的「要等」：代號、名稱與等的東西。同一件事等 4 項以上時只列代號區間。 */
@@ -1200,6 +1209,8 @@ interface PageDef {
   id: string;
   nav: string;
   group: string;
+  /** 目錄小標題（同一 group 內） */
+  sub?: string;
   code?: string;
   workIndex?: number;
   body: string;
@@ -1395,6 +1406,7 @@ ${
       id: w.id,
       nav: `${w.id} ${w.name}`,
       group: '工作卡',
+      sub: plan.workGroups?.find((g) => g.works.includes(w.id))?.name,
       code: w.id,
       workIndex: wi,
       body: `<h2 data-block="name"${w.resourceReview ? ' data-review-resources' : ''}><span class="code">${w.id}</span>${wrapText(esc(w.name), `${wp}.name`)} <span class="stars" data-block="stars"${attrPath(`${wp}.stars`, true)}>${stars(w.stars)}</span>${cardUpdate(plan,w.id)}</h2>${card}`,
@@ -1549,6 +1561,7 @@ code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--
 .toc{position:fixed;inset:0 auto 0 0;width:var(--nav);overflow:auto;border-right:1px solid var(--line);background:var(--soft);padding:var(--s4) var(--s4)}
 .toc .t-ticket{font-size:var(--small);color:var(--muted);margin:0}.toc .t-title{font-weight:var(--bold);margin:var(--s1) 0 var(--s4);line-height:1.4}
 .toc h5{margin:var(--s4) 0 var(--s1);font-size:var(--small);letter-spacing:.08em;color:var(--muted)}
+.toc h6{margin:var(--s3) 0 var(--s1);padding:0 var(--s2);font-size:var(--small);font-weight:var(--medium);color:var(--ink)}
 .toc a{display:flex;justify-content:space-between;gap:var(--s2);padding:var(--s1) var(--s2);border-radius:6px;color:var(--ink);font-size:var(--small);line-height:1.45}
 .toc a:hover{background:var(--soft);text-decoration:none}.toc a .s{color:var(--act);font-size:var(--small);white-space:nowrap}
 main{margin-left:var(--nav);padding:var(--s8) var(--s8) var(--s8);max-width:calc(var(--nav) + 1120px)}
@@ -2029,9 +2042,10 @@ export function renderHtml(
     const nav = groups
       .map((g) => `<h5>${esc(g)}</h5>${pages
         .filter((p) => p.group === g)
-        .map((p) => {
+        .map((p, i, list) => {
           const w = plan.works.find((x) => x.id === p.code);
-          return link('#'+p.id,'<span>'+esc(p.nav)+'</span>'+(w ? '<span class="s">'+stars(w.stars)+'</span>' : ''),p.code ? {title:'代號 '+p.code} : {});
+          const sub = p.sub && p.sub !== list[i - 1]?.sub ? `<h6>${esc(p.sub)}</h6>` : '';
+          return sub + link('#'+p.id,'<span>'+esc(p.nav)+'</span>'+(w ? '<span class="s">'+stars(w.stars)+'</span>' : ''),p.code ? {title:'代號 '+p.code} : {});
         })
         .join('')}`)
       .join('');

@@ -3,7 +3,7 @@
  * 滑過或聚焦一張卡，它要等的卡與等它的卡亮起，說明欄依批次列出兩邊；點一下固定，可只顯示相關的卡。
  * 開發計畫與工作總覽共用同一套版面，只差卡片是否顯示星級。版面用 CSS grid，不靠腳本量寬度重排。
  */
-import { circled, computeFinishStages, computeStages, orderColumns, STAGE_COLORS, type GraphNode } from './plan-graph.ts';
+import { circled, compareIds, computeFinishStages, computeStages, orderColumns, STAGE_COLORS, type GraphNode } from './plan-graph.ts';
 import { escapeUi as esc, filterButton } from './plan-ui.ts';
 
 export type FlowWork = GraphNode & { summary?: string };
@@ -13,7 +13,7 @@ export type FlowGroup = { id: string; kind: 'milestone' | 'demo'; short: string;
 /** 圖的讀法：兩處說明入口共用。 */
 export const FLOW_TIPS = [
   '由上往下分批，同一批的工作可以同時開工；每批標題寫它要等前面哪些工作交付。',
-  '卡片上的標籤是它要等的工作：實線框「等 T9」開工前要等對方完成；虛線框「等 T9 部分」只等對方先交出一部分，之後可以同時做；點線框「串接 T23」可以先開工，接上真實資料或元件時才需要對方完成。',
+  '卡片上的標籤是它要等的工作：實線框「等 卡號」開工前要等對方完成；虛線框「等 卡號 部分」只等對方先交出一部分，之後可以同時做；點線框「串接 卡號」可以先開工，接上真實資料或元件時才需要對方完成。',
   '「完成③」：要等的工作（包括串接時才要的）都完成後，這項最早在第 3 批完成。',
   '滑過或用鍵盤聚焦一張卡：它要等的卡亮藍色，等它的卡亮紅褐色，其他卡變淡；說明欄依批次列出兩邊，點清單會捲到那張卡。',
   '點一下卡片固定說明，可勾「只顯示相關的卡」把整條依賴收成一屏；再點一次或按 Esc 放開。要直接開工作卡，用說明欄的連結。',
@@ -91,9 +91,7 @@ export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: bo
   const batches = orderColumns(works, stages).map((ids, i) => {
     const stage = i + 1;
     const list = ids.map((id) => byId.get(id)!);
-    const ups = [...new Set(list.flatMap((w) => deps(w).filter((d) => !d.later && (stages.get(d.id) ?? 1) < stage).map((d) => d.id)))].sort(
-      (a, b) => Number(a.replace(/\D/g, '')) - Number(b.replace(/\D/g, '')),
-    );
+    const ups = [...new Set(list.flatMap((w) => deps(w).filter((d) => !d.later && (stages.get(d.id) ?? 1) < stage).map((d) => d.id)))].sort(compareIds);
     const head =
       `<div class="bf-head"><b>第 ${stage} 批</b><span>${list.length} 張</span><span>` +
       (stage === 1 ? '不用等其他工作，可以馬上開工' : `要等前面交付：<code>${ups.map(esc).join('、')}</code>`) +
@@ -116,13 +114,15 @@ export function renderBatchFlow(works: FlowWork[], opts: { id: string; stars: bo
       .join('');
     return `<section class="bf-batch ${cls(stage)}" data-stage="${stage}">${head}<div class="bf-grid">${cards}</div></section>`;
   });
+  // 圖例的範例代號取本計畫實際出現的依賴，代號格式跟著計畫走
+  const sample = (kind: Kind) => works.flatMap(deps).find((d) => kindOf(d) === kind)?.id ?? works[0]?.id ?? '';
   const legend =
     '<div class="bf-legend">' +
     '<span><i class="bf-sw" style="border-color:var(--flow-up)"></i>它要等的卡</span>' +
     '<span><i class="bf-sw" style="border-color:var(--flow-down)"></i>等它的卡</span>' +
-    `<span>${chip('T9', 'hard', '')}開工前要等完成</span>` +
-    `<span>${chip('T9', 'part', '')}只等對方先交一部分</span>` +
-    `<span>${chip('T23', 'later', '')}可先開工，接真實資料時才要</span>` +
+    `<span>${chip(sample('hard'), 'hard', '')}開工前要等完成</span>` +
+    `<span>${chip(sample('part'), 'part', '')}只等對方先交一部分</span>` +
+    `<span>${chip(sample('later'), 'later', '')}可先開工，接真實資料時才要</span>` +
     '<span>完成③：最早第 3 批才算完成</span></div>';
   const groups = (opts.groups ?? []).map((g) => ({ ...g, works: g.works.filter((id) => byId.has(id)) })).filter((g) => g.works.length);
   const views = groups.length && !opts.print
@@ -171,7 +171,9 @@ export function bindBatchFlows(): void {
     const count = Math.max(...data.works.map((w) => w.stage));
     const color = (s: number) => data.colors[s - 1] ?? 'var(--muted)';
     const card = (id: string) => flow.querySelector<HTMLAnchorElement>('a.bf-card[data-id="' + CSS.escape(id) + '"]')!;
-    const num = (id: string) => Number(id.replace(/\D/g, ''));
+    // 代號依數字逐段比較（T2 < T10，7-9 < 7-10）；以 toString 注入，不能引用 compareIds
+    const parts = (id: string) => (id.match(/\d+/g) ?? []).map(Number);
+    const byCode = (a: string, b: string) => { const x = parts(a), y = parts(b); for (let i = 0; i < Math.max(x.length, y.length); i += 1) if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) - (y[i] ?? -1); return 0; };
     let pinned: string | null = null;
     let only = false;
     const idle = () => {
@@ -183,7 +185,7 @@ export function bindBatchFlows(): void {
         panel.innerHTML =
           '<h4>' + esc(v.label) + '</h4><div class="bf-sub">' + v.works.length + ' 張工作卡 · 分在第 ' + stagesIn.join('、') + ' 批</div>' +
           (v.note ? '<div>' + esc(v.note) + '</div>' : '') +
-          '<h5>工作卡</h5><ul>' + [...v.works].sort((a, b) => byId.get(a)!.stage - byId.get(b)!.stage || num(a) - num(b)).map((id) => {
+          '<h5>工作卡</h5><ul>' + [...v.works].sort((a, b) => byId.get(a)!.stage - byId.get(b)!.stage || byCode(a, b)).map((id) => {
             const w = byId.get(id)!;
             return '<li><button type="button" data-go="' + esc(id) + '" style="--c:' + color(w.stage) + '"><span class="bf-bt">第 ' + w.stage + ' 批</span><span>' + esc(id + ' ' + w.name) + '</span></button></li>';
           }).join('') + '</ul><div class="bf-tools"><span class="bf-hint">滑過或點卡片看依賴</span><button type="button" class="bf-close" data-view-clear>看全部 ✕</button></div>';
@@ -200,7 +202,7 @@ export function bindBatchFlows(): void {
     };
     const rel = (list: Dep[], cls: string, title: string) => {
       if (!list.length) return '';
-      const sorted = [...list].sort((a, b) => byId.get(a.id)!.stage - byId.get(b.id)!.stage || num(a.id) - num(b.id));
+      const sorted = [...list].sort((a, b) => byId.get(a.id)!.stage - byId.get(b.id)!.stage || byCode(a.id, b.id));
       return (
         '<h5 class="' + cls + '">' + title + '（' + list.length + '）</h5><ul>' +
         sorted.map((d) => {

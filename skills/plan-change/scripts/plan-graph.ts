@@ -119,11 +119,19 @@ export function orderColumns(nodes: GraphNode[], stages: Map<string, number>): s
 /** 批次用圈號：①②③…（最多 ⑳）。 */
 export const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
 
-/** 連續代號壓成區間：T2、T3、T4、T5 → T2–T5。 */
+/** 代號依數字逐段排序：T2 < T10，7-9 < 7-10 < 8-1。 */
+export function compareIds(a: string, b: string): number {
+  const parts = (id: string) => (id.match(/\d+/g) ?? []).map(Number);
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) - (y[i] ?? -1);
+  return a.localeCompare(b);
+}
+
+/** 連續代號壓成區間：T2、T3、T4、T5 → T2–T5；7-3、7-4、7-5 → 7-3–7-5。 */
 export function compressCodes(ids: string[]): string[] {
-  const num = (id: string) => Number(id.replace(/\D/g, ''));
+  const num = (id: string) => Number(id.match(/(\d+)$/)?.[1] ?? 0);
   const prefix = (id: string) => id.replace(/\d+$/, '');
-  const sorted = [...ids].sort((a, b) => prefix(a).localeCompare(prefix(b)) || num(a) - num(b));
+  const sorted = [...ids].sort((a, b) => prefix(a).replace(/\d+/g, '').localeCompare(prefix(b).replace(/\d+/g, '')) || compareIds(a, b));
   const out: string[] = [];
   for (let i = 0; i < sorted.length; ) {
     let j = i;

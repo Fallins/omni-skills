@@ -387,6 +387,21 @@ test('parallel works are codes that must exist; a note is needed when there are 
   assert.ok(issuesOf((p) => (p.works[1].parallelNote = undefined)).some((i) => i.path === 'works[1].parallelWith'));
 });
 
+test('workGroups adds sub-headings under the work cards in the table of contents', () => {
+  const p = plan();
+  const ids = p.works.map((w) => w.id);
+  p.workGroups = [{ name: '1 導航', works: ids.slice(0, 1) }, { name: '2 資料', works: ids.slice(1) }];
+  assert.deepEqual(validatePlan(p, fixtureDir()), []);
+  const toc = renderHtml(p).split('<aside class="toc">')[1].split('</aside>')[0];
+  const work = toc.split('<h5>工作卡</h5>')[1].split('<h5>')[0];
+  assert.match(work, new RegExp('^<h6>1 導航</h6><a href="#' + ids[0] + '"'));
+  assert.equal(work.match(/<h6>/g)?.length, 2);
+  p.workGroups = [{ name: '1 導航', works: [ids[0], ids[0]] }];
+  const errors = validatePlan(p, fixtureDir()).map((e) => e.path + ' ' + e.message).join('\n');
+  assert.match(errors, /重複分組/);
+  assert.match(errors, /沒有分組的工作卡/);
+});
+
 test('flow overview keeps the graph visible and puts all five levels after the diagram tips', () => {
   const p = plan();
   p.overviewMode = 'flow';

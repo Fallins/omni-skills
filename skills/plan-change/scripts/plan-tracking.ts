@@ -122,7 +122,7 @@ export function arrange(p:Plan,pages:Page[],print:boolean){
      x.body=x.body.replace('</h2>','</h2><a class="track-pill" href="#review-'+x.id+'">'+reason+' · 查看複核原因 →</a>');
    }
  }
- const log={id:'updates',nav:'更新紀錄',group:dev.group,body:history(p,r).replace(/<div class="track-group"><div><b>(T\d+) /g,'<div class="track-group" id="review-$1"><div><b>$1 ')};
+ const log={id:'updates',nav:'更新紀錄',group:dev.group,body:history(p,r).replace(/<div class="track-group"><div><b>(T\d+|\d+-\d+) /g,'<div class="track-group" id="review-$1"><div><b>$1 ')};
  for(const page of [dev,ov]){
    page.body=page.body.replaceAll('不用等其他工作，可以馬上開工','沒有前置卡，仍須確認外部條件')
      .replaceAll('同一批的工作可以同時開工','同批工作可並行，仍須查看各卡的外部條件')

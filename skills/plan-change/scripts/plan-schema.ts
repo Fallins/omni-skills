@@ -310,6 +310,8 @@ export interface Plan {
   guide?: Source;
   /** Optional task-oriented home page. Targets are fragments in this plan's HTML. */
   readingGuide?: { title: string; text: string; links: { label: string; target: string }[] }[];
+  /** 工作卡分組（例如依領域）：目錄在「工作卡」下依此分小標題。填了就要涵蓋每張卡各一次。 */
+  workGroups?: { name: string; works: string[] }[];
   /** 只顯示分批流程圖，星級說明併入圖例。省略時沿用總表與收合圖。 */
   overviewMode?: 'flow';
   crossTeamDraft?: Source;
@@ -402,7 +404,8 @@ export const FIELD_LIMITS = {
 
 export const COUNTS = { keyPoints: [1, 6], acceptance: [1, 10], children: [0, 8] } as const;
 
-export const ID_PATTERNS = { work: /^T\d{1,2}$/, question: /^Q\d{1,2}$/, requirement: /^R\d{1,2}$/, api: /^#\d{1,2}$/ } as const;
+/** 工作卡代號：T 加流水號（T12），或領域分層的「領域-序號」（7-3）。 */
+export const ID_PATTERNS = { work: /^(?:T\d{1,2}|\d{1,2}-\d{1,2})$/, question: /^Q\d{1,2}$/, requirement: /^R\d{1,2}$/, api: /^#\d{1,2}$/ } as const;
 
 /** 去掉標點與空白，用來判斷兩段文字是否重複。 */
 const squash = (s: string) => s.replace(/[。、，；：,.;:\s]/g, '');
@@ -734,7 +737,7 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
       if (!Array.isArray(row?.links) || !row.links.length) return fail(path + '.links', '至少要有一個頁內連結');
       row.links.forEach((entry, j) => {
         text(`${path}.links[${j}].label`, entry?.label, FIELD_LIMITS.heading);
-        if (typeof entry?.target !== 'string' || !/^[a-zA-Z][\w-]*$/.test(entry.target))
+        if (typeof entry?.target !== 'string' || !/^[a-zA-Z\d][\w-]*$/.test(entry.target))
           fail(`${path}.links[${j}].target`, '請填頁內目標的 id');
       });
     });
@@ -746,6 +749,21 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   uniqueIds('requirements', (plan?.requirements ?? []).map((r) => r.id), ID_PATTERNS.requirement);
   uniqueIds('apis', (plan?.apis ?? []).map((a) => a.id), ID_PATTERNS.api);
   if (!plan?.works?.length) fail('works', '至少一項工作');
+  if (plan?.workGroups !== undefined) {
+    const seen = new Set<string>();
+    if (!Array.isArray(plan.workGroups) || !plan.workGroups.length) fail('workGroups', '至少要有一組');
+    else plan.workGroups.forEach((g, i) => {
+      text(`workGroups[${i}].name`, g?.name, FIELD_LIMITS.heading);
+      if (!Array.isArray(g?.works) || !g.works.length) return fail(`workGroups[${i}].works`, '至少要有一張工作卡');
+      for (const id of g.works) {
+        if (!workIds.has(id)) fail(`workGroups[${i}].works`, `${id} 不是本計畫的工作卡`);
+        else if (seen.has(id)) fail(`workGroups[${i}].works`, `${id} 重複分組`);
+        seen.add(id);
+      }
+    });
+    const missing = (plan.works ?? []).map((w) => w.id).filter((id) => !seen.has(id));
+    if (Array.isArray(plan.workGroups) && missing.length) fail('workGroups', `沒有分組的工作卡：${missing.join('、')}`);
+  }
 
   (plan?.questions ?? []).forEach((q, i) => {
     const p = `questions[${i}]`;
