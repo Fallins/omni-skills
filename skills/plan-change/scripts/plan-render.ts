@@ -1750,11 +1750,13 @@ const LEDGER_MAP_CSS = `
 `;
 const RESPONSIVE_CSS = `.page{min-width:0;overflow-wrap:anywhere}.page dd{min-width:0}
 .page :is(th,td){min-inline-size:calc(2em + 2 * var(--s2) + var(--hairline))}
-@media(max-width:1024px){.page table:not(.work-changes-table,.work-table){display:block;max-width:100%;overflow-x:auto}}
+@media(max-width:1024px){.page table:not(.work-changes-table,.work-table){display:block;max-width:100%;overflow-x:auto}
+.page table:not(.work-changes-table,.work-table) :is(th,td){min-inline-size:calc(5em + 2 * var(--s2) + var(--hairline))}}
 @media(max-width:760px){
 .page .facts{grid-template-columns:auto minmax(0,1fr)}
 .page .card{grid-template-columns:minmax(0,1fr)}
 .page .scroll,.page pre{max-width:100%;overflow-x:auto}
+.page .brief-meta{flex-wrap:wrap}
 }`;
 const PRINT_CSS = `
 .toc,.pager{display:none}main{margin:0;padding:0;max-width:none}.page{display:block!important;break-before:page}

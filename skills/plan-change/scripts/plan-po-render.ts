@@ -1601,7 +1601,7 @@ dialog#po-api-dlg .snap .img{color:var(--muted);font-size:var(--small)}dialog#po
 .page .po .stepper{max-width:100%}
 .page .po .fref{max-width:100%;white-space:normal}
 }
-@media (max-width:720px){.po .io{grid-template-columns:1fr}.po table.notes td,.po table.notes td:first-child{width:auto}}
+@media (max-width:720px){.po .io{grid-template-columns:1fr}.po table.notes td,.po table.notes td:first-child{width:auto}.po table.notes td:not(:first-child){min-inline-size:14em}.po table.notes .note{flex-direction:column}}
 `;
 
 export function poSubtasks(plan:Plan):[string,string[]][] {

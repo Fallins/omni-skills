@@ -118,6 +118,21 @@ test('the same reader preserves diagrams, API examples and readable rule rows ac
         document.documentElement.scrollWidth<=innerWidth];
     })()`),[true,true,'po-copy','"用途"','14px',true]);
   });
+  await t.test('multi-column tables keep readable columns on mobile and scroll inside themselves',()=>{
+    run('set','viewport','375','900');
+    assert.deepEqual(check(`(()=>{
+      go('T1');
+      const page=document.querySelector('.page.active'), table=document.createElement('table');
+      const row=['取得時機','更新與失效','取不到時','src/modules/common/hooks/use-menu.tsx','用到的資料'];
+      table.innerHTML='<tbody><tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr></tbody>';
+      page.append(table);
+      const readable=[...table.querySelectorAll('td')].every(c=>{const s=getComputedStyle(c);
+        return c.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)>=parseFloat(s.fontSize)*4});
+      const result=[readable,table.scrollWidth>table.clientWidth,document.documentElement.scrollWidth<=innerWidth];
+      table.remove();
+      return result;
+    })()`),[true,true,true]);
+  });
   await t.test('rule to shared wording and back to a collapsed card reveals the exact rows', () => {
     assert.deepEqual(check(`(() => {
       const shared = document.getElementById('po-K2');
