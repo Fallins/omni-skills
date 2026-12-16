@@ -360,6 +360,14 @@ test('long dependency lists collapse into code ranges', () => {
   assert.deepEqual(compressCodes(['T1', 'T2']), ['T1、T2']);
 });
 
+test('a dependency note already in the work name is not repeated in brackets', () => {
+  const p = plan();
+  const md = (note: string) => { p.works[1].dependsOn = [{ ...p.works[1].dependsOn[0], note }]; return renderMarkdown(p); };
+  assert.match(md('導覽資料'), new RegExp('T1 路由（導覽資料）'));
+  assert.ok(!md('路由').includes('T1 路由（路由）'));
+  assert.match(md('路由'), new RegExp('要等：T1 路由(?!（)'));
+});
+
 test('cards list every dependency and batch headings name what earlier batches deliver', () => {
   const nodes = [
     { id: 'T1', name: '資料', stars: 3 as const, dependsOn: [] },
@@ -400,6 +408,119 @@ test('workGroups adds sub-headings under the work cards in the table of contents
   const errors = validatePlan(p, fixtureDir()).map((e) => e.path + ' ' + e.message).join('\n');
   assert.match(errors, /重複分組/);
   assert.match(errors, /沒有分組的工作卡/);
+});
+
+const GROUP_DOC = `<!doctype html><html><head><style>
+:root{--ink:#123456} body{margin:0;color:var(--ink)} .page{padding:36px 44px;background:#fff}
+h2{font-size:26px} @media(max-width:680px){.page{padding:18px 14px}} @media print{body{background:#fff}}
+</style></head><body><nav class="toc"><a href="#g-one">一</a></nav>
+<section class="page" id="g-one"><h2>導讀一</h2><p>原文<a href="#g-two">下一節</a><a href="#overview">工作總覽</a></p><img src="data:image/png;base64,AAAA" alt="圖"></section>
+<section class="page" id="g-two"><h2>導讀二</h2></section>
+<script>document.getElementById('g-two').dataset.ran='1'</script><script src="x.js"></script></body></html>`;
+
+test('a work group page embeds a standalone HTML document and makes the group heading a link', () => {
+  const dir = fixtureDir();
+  writeFileSync(join(dir, 'guide.html'), GROUP_DOC);
+  const p = plan();
+  const ids = p.works.map((w) => w.id);
+  p.workGroups = [{ name: '1 導航', works: ids.slice(0, 1), page: { id: 'domain-1', file: 'guide.html' } }, { name: '2 資料', works: ids.slice(1) }];
+  assert.deepEqual(validatePlan(p, fixtureDir()).map((e) => e.path), ['workGroups[0].page.file']);
+  assert.deepEqual(validatePlan(p, dir), []);
+  const html = renderHtml(p, { embeds: { 'guide.html': GROUP_DOC } });
+  const toc = html.split('<aside class="toc">')[1].split('</aside>')[0].split('<h5>工作卡</h5>')[1].split('<h5>')[0];
+  assert.match(toc, new RegExp('^<a href="#domain-1" class="toc-sub"><span>1 導航</span></a><a href="#' + ids[0] + '"'));
+  assert.equal(toc.match(/<h6>/g)?.length, 1, '沒有分組頁的分組仍是純文字小標');
+  const page = html.split('<section class="page" id="domain-1"')[1].split('</nav></section>')[0];
+  assert.match(page, /^ data-page="domain-1"><h2>1 導航<\/h2><div class="plan-embed" data-plan-embed><template shadowrootmode="open"><style>/);
+  assert.match(page, /:host\{--ink:#123456\}/);
+  assert.match(page, /:host\{margin:0;color:var\(--ink\)\}/);
+  assert.match(page, /@container \(max-width:680px\)\{\.page\{padding:18px 14px\}\}/);
+  assert.match(page, /@media print\{:host\{background:#fff\}\}/);
+  assert.match(page, /<section class="page" id="g-one"><h2>導讀一<\/h2>/);
+  assert.match(page, /<div data-embed-root><nav class="toc">/, 'body 原樣保留');
+  assert.doesNotMatch(page, /x\.js/);
+  assert.match(page, /<script type="application\/json" data-embed-scripts>\["document\.getElementById\('g-two'\)\.dataset\.ran='1'"\]<\/script>/);
+  // 分組頁在該組第一張卡前；上一頁、下一頁照目錄
+  const order = [...html.matchAll(/<section class="page" id="([^"]+)" data-page=/g)].map((m) => m[1]);
+  assert.equal(order[order.indexOf('domain-1') + 1], ids[0]);
+  assert.match(page, new RegExp('<nav class="pager"><span><a href="#' + order[order.indexOf('domain-1') - 1] + '">.*<a href="#' + ids[0] + '">'));
+  assert.match(html, /\(function bindEmbeds\(\)/);
+  // 嵌入內容的樣式與頁面不受計畫書排版檢查
+  assert.deepEqual(uiCheck(html).filter((e) => e.page === 'domain-1' || /#123456|36px/.test(e.text)), []);
+  const printed = renderHtml(p, { print: true, embeds: { 'guide.html': GROUP_DOC } });
+  assert.match(printed, /id="domain-1"/);
+  assert.doesNotMatch(printed, /data-embed-scripts|bindEmbeds/);
+  assert.deepEqual(uiCheck(printed, { print: true }).filter((e) => e.page === 'domain-1' || /#123456|36px/.test(e.text)), []);
+  // 沒給檔案內容（例如編輯器預覽）時不產生分組頁
+  assert.doesNotMatch(renderHtml(p), /id="domain-1"|toc-sub/);
+  p.workGroups[0].page = { id: 'Domain 1', file: '../guide.html' };
+  assert.deepEqual(validatePlan(p, dir).map((e) => e.path), ['workGroups[0].page.id', 'workGroups[0].page.file']);
+  p.workGroups[0].page = { id: 'overview', file: 'guide.html' };
+  assert.throws(() => renderHtml(p, { embeds: { 'guide.html': GROUP_DOC } }), /頁面 id 重複：overview/);
+});
+
+test('a work card reading layer goes on top and the generated card folds below it', () => {
+  const dir = fixtureDir();
+  const layer = '<html><head><style>.side{display:grid;grid-template-columns:1fr 1fr}@media(max-width:680px){.side{grid-template-columns:1fr}}</style></head><body><section class="page"><h2>重點</h2><div class="side"><figure></figure><div>文</div></div><details class="code"><summary>程式</summary><pre><code>a&lt;b</code></pre></details></section></body></html>';
+  mkdirSync(join(dir, 'cards'));
+  writeFileSync(join(dir, 'cards', 'T1.html'), layer);
+  const p = plan();
+  const [first, second] = p.works.map((w) => w.id);
+  p.works[0].reading = { file: 'cards/T1.html' };
+  assert.deepEqual(validatePlan(p, fixtureDir()).map((e) => e.path), ['works[0].reading.file']);
+  assert.deepEqual(validatePlan(p, dir), []);
+  const page = (html: string, id: string) => html.split('<section class="page" id="' + id + '" data-page="work"')[1].split('<nav class="pager">')[0];
+  const before = renderHtml(plan());
+  const html = renderHtml(p, { embeds: { 'cards/T1.html': layer } });
+  const card = page(html, first);
+  assert.match(card, /^ data-work-index|^><h2 data-block="name">/);
+  assert.match(card, /<\/h2><div class="work-reading"><div class="plan-embed" data-plan-embed><template shadowrootmode="open">/);
+  assert.match(card, /@container \(max-width:680px\)\{\.side\{grid-template-columns:1fr\}\}/);
+  assert.match(card, /<details class="original-card" data-original-card><summary>原卡：完整欄位與程式證據<\/summary>/);
+  const original = card.split('<details class="original-card" data-original-card><summary>原卡：完整欄位與程式證據</summary>')[1];
+  assert.equal(original.replace(/<\/details>$/, ''), page(before, first).split('</h2>').slice(1).join('</h2>'), '原卡內容不變');
+  assert.equal(page(html, second), page(before, second), '沒有閱讀層的卡維持原樣');
+  assert.deepEqual(uiCheck(html).filter((e) => e.page === first), []);
+  const printed = renderHtml(p, { print: true, embeds: { 'cards/T1.html': layer } });
+  assert.match(printed, /<details class="original-card" data-original-card open>/);
+  assert.deepEqual(uiCheck(printed, { print: true }).filter((e) => e.page === first), []);
+  assert.doesNotMatch(renderHtml(p), /original-card/);
+});
+
+test('reading.omit hides the replaced original-card blocks in HTML only', () => {
+  const dir = fixtureDir();
+  const layer = '<html><body><section class="page"><h2>閱讀層</h2></section></body></html>';
+  mkdirSync(join(dir, 'cards'));
+  writeFileSync(join(dir, 'cards', 'T1.html'), layer);
+  const p = plan();
+  const first = p.works[0].id;
+  const page = (html: string) => html.split('<section class="page" id="' + first + '" data-page="work"')[1].split('<nav class="pager">')[0];
+  p.works[0].reading = { file: 'cards/T1.html' };
+  assert.match(page(renderHtml(p, { embeds: { 'cards/T1.html': layer } })), /<h3>重點<\/h3>/);
+  p.works[0].reading = { file: 'cards/T1.html', omit: ['keyPoints'] };
+  assert.deepEqual(validatePlan(p, dir), []);
+  assert.doesNotMatch(page(renderHtml(p, { embeds: { 'cards/T1.html': layer } })), /<h3>重點<\/h3>/);
+  assert.match(page(renderHtml(p)), /<h3>重點<\/h3>/, '沒有閱讀層內容時不省略');
+  assert.ok(renderMarkdown(p).includes('**重點**'), 'Markdown 保留完整原卡');
+  for (const omit of [[], ['keyPoints', 'keyPoints'], ['risk']]) {
+    p.works[0].reading = { file: 'cards/T1.html', omit } as never;
+    assert.deepEqual(validatePlan(p, dir).map((e) => e.path), ['works[0].reading.omit']);
+  }
+});
+
+test('render reads group page files and shares repeated images inside embedded pages too', () => {
+  const dir = fixtureDir();
+  const img = '<img src="data:image/png;base64,' + 'A'.repeat(40) + '" alt="x">';
+  writeFileSync(join(dir, 'guide.html'), '<html><body><section id="a">' + img + img + '</section></body></html>');
+  const p = plan();
+  p.workGroups = [{ name: '全部', works: p.works.map((w) => w.id), page: { id: 'all-guide', file: 'guide.html' } }];
+  const path = join(dir, 'DEMO-1-plan.json');
+  writeFileSync(path, JSON.stringify(p));
+  const result = renderPlan(path, { compress: null });
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  const html = readFileSync(join(dir, 'DEMO-1-plan.html'), 'utf8');
+  assert.equal(html.match(/<img data-plan-img="0"/g)?.length, 2);
+  assert.match(html, /querySelectorAll\('\[data-plan-embed\]'\),h=>h\.shadowRoot/);
 });
 
 test('flow overview keeps the graph visible and puts all five levels after the diagram tips', () => {

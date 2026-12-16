@@ -270,7 +270,8 @@ export function shareRepeatedImages(html: string): string {
   const after = out.indexOf('>', out.lastIndexOf('<img data-plan-img="')) + 1;
   const next = out.indexOf('<script', after);
   const at = next >= 0 ? next : (out.lastIndexOf('</body>') >= after ? out.lastIndexOf('</body>') : out.length);
-  const script = `<script>(function(m){for(const i of document.querySelectorAll('img[data-plan-img]'))i.src=m[+i.dataset.planImg]})(${JSON.stringify(shared)});</script>`;
+  // 嵌入頁（data-plan-embed）的圖在 shadow root 裡，一併補上。
+  const script = `<script>(function(m){const roots=[document,...Array.from(document.querySelectorAll('[data-plan-embed]'),h=>h.shadowRoot||h.querySelector(':scope>template')?.content).filter(Boolean)];for(const r of roots)for(const i of r.querySelectorAll('img[data-plan-img]'))i.src=m[+i.dataset.planImg]})(${JSON.stringify(shared)});</script>`;
   return out.slice(0, at) + script + out.slice(at);
 }
 
@@ -344,9 +345,11 @@ export function renderPlan(
   const image = plan.imageMode === 'local' ? localReviewImages(dir, embedded) : embedded;
   const notes = !plan.imageMode && opts.compress === undefined && !compress ? [{ path: 'images', message: '沒有找到 ImageMagick（magick），圖片照原檔內嵌，HTML 與 PDF 會比較大' }] : [];
   const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
-  const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, referenceAppendix, copyCsv:csvName, head: deliveryMark, resourceWarnings:check.warnings });
+  const embeds = Object.fromEntries([...(plan.workGroups ?? []).map((g) => g.page?.file), ...plan.works.map((w) => w.reading?.file)]
+    .filter((file): file is string => !!file).map((file) => [file, readFileSync(join(dir, file), 'utf8')]));
+  const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, referenceAppendix, copyCsv:csvName, head: deliveryMark, resourceWarnings:check.warnings, embeds });
   const printCompress = opts.pdf && opts.printCompress !== null ? (opts.printCompress ?? (compress ? findCompressor('print') : undefined)) : undefined;
-  const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,referenceAppendix,copyCsv:csvName,resourceWarnings:check.warnings }) : undefined;
+  const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,referenceAppendix,copyCsv:csvName,resourceWarnings:check.warnings,embeds }) : undefined;
   const violations = [html, ...(printed ? [printed] : [])].flatMap((candidate,i) =>
     uiCheck(candidate, {print: i === 1}).map(issue => ({...issue, path:(i?'print':'html')+'#'+issue.page+' '+issue.selector,message:issue.rule+' · '+issue.text})));
   if (violations.length) return {...check,ok:false,errors:violations,files:[]};

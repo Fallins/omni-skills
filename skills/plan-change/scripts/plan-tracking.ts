@@ -1,10 +1,10 @@
 /** 選填的追蹤閱讀版：有 PLAN_TRACKING_REPORT（po-plan impact 報告）才改排頁面；沒有時輸出不變。 */
 import {filterButton} from './plan-ui.ts';
 import type {Plan} from './plan-schema.ts';
-type Page={id:string;group:string;nav:string;body:string;code?:string};
+type Page={id:string;group:string;nav:string;body:string;code?:string;navTag?:string};
 type Difference={id:string;label:string;kind:string;before?:string;after?:string;cards:string[]};
 type FileChange={path:string;cards:string[]};
-type Report={demos:string[];ticket:string;digest:string;at:string;head:string;principles:string[];issues:string[];affected:string[];affectedMs:string[];delta:Difference[];branch:FileChange[];code:{from:string;files:FileChange[]}[];history:{at:string;note:string;head:string}[];progress:Record<string,{state:string;evidence:string}>;docs:{title:string;version:number;file:string}[];groups:{name:string;cards:string[]}[]};
+type Report={demos:string[];ticket:string;digest:string;at:string;head:string;principles:string[];issues:string[];affected:string[];affectedMs:string[];delta:Difference[];branch:FileChange[];code:{from:string;files:FileChange[]}[];history:{at:string;note:string;head:string}[];progress:Record<string,{state:string;evidence:string}>;docs:{title:string;version:number;file:string}[];groups:{name:string;cards:string[]}[];unreviewed?:string[]};
 export const trackings=new WeakMap<Plan,Report>();
 export function attachReport(plan:Plan,digest:string,r:Report){
   if(!plan.po?.development||plan.ticket!==r.ticket||r.digest!==digest||r.issues.length)throw Error('追蹤報告與計畫不一致。請先執行 audit 並複核。');
@@ -84,7 +84,7 @@ function history(p:Plan,r:Report){
  '<h3 id="track-diff">計畫差異</h3><p>相較 '+date(r.history[0].at)+' 的本機快照。移除問題不會自動視為結案。</p>'+
  (r.delta.map(d=>group(d.kind+' · '+d.label,(d.before!==d.after?'<div class="track-old">原　'+e(d.before||'無')+'</div><div>現　'+e(d.after||'無')+'</div>':'內容有異動，請複核原始資料')+cardLinks(p,d.cards))).join('')||'<p>本機資料與核對點一致。</p>')+
  '<h3 id="track-code">程式差異</h3><p>本機遠端追蹤分支 <code>'+e(r.head.slice(0,8))+'</code>。檔案相同只能提示哪些卡需要檢查，無法證明已實作或通過驗收。</p>'+
- (r.branch.length?'<details><summary>上次核對以來有變動的檔案</summary>'+fileRows(r.branch)+'</details>':'')+
+ (r.branch.length?'<details><summary>上次核對以來有變動的檔案（'+r.branch.length+' 個）</summary>'+fileRows(r.branch)+'</details>':'')+
  r.code.map(c=>'<h4>相對逐條程式證據 '+e(c.from.slice(0,8))+' 的 '+c.files.length+' 個檔案</h4>'+fileRows(c.files)).join('')+
  '<h3 id="track-review">工作卡複核</h3><p>可能涉及 '+e(r.affectedMs.join('、')||'無')+'。請一併檢查 '+e(r.demos.join('、')||'相關 Demo')+'。實作進度須有來源才能標記。</p>'+affected+
  '<h3 id="track-base">本機核對紀錄</h3>'+r.history.map(v=>group(date(v.at),e(v.note)+' · '+e(v.head.slice(0,8)))).join('')+
@@ -117,6 +117,7 @@ export function arrange(p:Plan,pages:Page[],print:boolean){
      const owners=p.works.filter(w=>w.screens?.includes(screen.id));
      if(owners.length===1)x.body=x.body.replaceAll('href="#po-screen-'+screen.id+'"','href="#'+owners[0].id+'"');
    }
+   if(r.unreviewed?.includes(x.id))x.navTag='待審核';
    if(r.affected.includes(x.id)){
      const reason=r.delta.some(d=>d.cards.includes(x.id))?'相關資料有更新':'程式檔案有變動';
      x.body=x.body.replace('</h2>','</h2><a class="track-pill" href="#review-'+x.id+'">'+reason+' · 查看複核原因 →</a>');

@@ -13,6 +13,10 @@ import { findCycles, isHard } from './plan-graph.ts';
 import type { PoSection, Port } from './plan-po.ts';
 import { allFields, checkPo, PORTS } from './plan-po.ts';
 
+/** 閱讀層可取代的原卡區塊：keyPoints 是「重點」，logic 是「關鍵流程與邏輯」裡的共用邏輯 */
+export const READING_OMIT = ['keyPoints', 'logic'] as const;
+export type ReadingOmit = (typeof READING_OMIT)[number];
+
 /** 狀態標記：定案、建議、待確認。 */
 export const MARKS = ['done', 'suggest', 'open'] as const;
 export type Mark = (typeof MARKS)[number];
@@ -127,6 +131,12 @@ export interface WorkResourceReview { fieldQuestions?: Record<string,string>; lo
 
 export interface Work {
   resourceReview?: WorkResourceReview;
+  /**
+   * 選填的閱讀層：計畫旁一份 HTML 原樣放在工作卡頁最上方（shadow root，樣式隔開），
+   * plan-change 產生的整張卡收進下方預設收合的「原卡：完整欄位與程式證據」。
+   */
+  /** 閱讀層；omit 列出原卡裡已由閱讀層取代、HTML 不再顯示的區塊（Markdown 照常輸出） */
+  reading?: { file: string; omit?: ReadingOmit[] };
   id: string;
   name: string;
   stars: 1 | 2 | 3 | 4 | 5;
@@ -310,8 +320,12 @@ export interface Plan {
   guide?: Source;
   /** Optional task-oriented home page. Targets are fragments in this plan's HTML. */
   readingGuide?: { title: string; text: string; links: { label: string; target: string }[] }[];
-  /** 工作卡分組（例如依領域）：目錄在「工作卡」下依此分小標題。填了就要涵蓋每張卡各一次。 */
-  workGroups?: { name: string; works: string[] }[];
+  /**
+   * 工作卡分組（例如依領域）：目錄在「工作卡」下依此分小標題。填了就要涵蓋每張卡各一次。
+   * page 選填：把計畫旁的一份 HTML 原樣放成分組頁（排在該組第一張卡前），目錄的分組標題變成連結。
+   * id 是頁面 id；file 是計畫旁的相對 .html 路徑，內容放在 shadow root，樣式與計畫書互不影響。
+   */
+  workGroups?: { name: string; works: string[]; page?: { id: string; file: string } }[];
   /** 只顯示分批流程圖，星級說明併入圖例。省略時沿用總表與收合圖。 */
   overviewMode?: 'flow';
   crossTeamDraft?: Source;
@@ -606,6 +620,12 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   const quoted = (path: string, value: unknown) => {
     if (typeof value === 'string' && value.trim() && quotesIn(value).length === 0) fail(path, '依據要引原文：用「」框出原始資料裡的一句話（可用「…」接起同一段的前後片段）');
   };
+  /** 原樣嵌入的 HTML（分組頁、閱讀層）：計畫旁的相對 .html 檔，且要存在。 */
+  const embedFile = (path: string, file: unknown) => {
+    if (!isPlanRelativeFile(file) || !/\.html?$/i.test(file) || file.split('/').some((part) => part.startsWith('.')))
+      fail(path, '要是計畫旁的相對 .html 路徑');
+    else if (!existsSync(join(planDir, file))) fail(path, `找不到檔案：${file}`);
+  };
   const checkHref = (path: string, href: string) => {
     if (/^https?:\/\//.test(href)) return;
     if (ABS_PATH_RE.test(href) || isAbsolute(href) || normalize(href).startsWith('..')) return fail(path, `連結要是 http(s) 或計畫旁的相對路徑：${href}`);
@@ -750,10 +770,18 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
   uniqueIds('apis', (plan?.apis ?? []).map((a) => a.id), ID_PATTERNS.api);
   if (!plan?.works?.length) fail('works', '至少一項工作');
   if (plan?.workGroups !== undefined) {
-    const seen = new Set<string>();
+    const seen = new Set<string>(), pageIds = new Set<string>();
     if (!Array.isArray(plan.workGroups) || !plan.workGroups.length) fail('workGroups', '至少要有一組');
     else plan.workGroups.forEach((g, i) => {
       text(`workGroups[${i}].name`, g?.name, FIELD_LIMITS.heading);
+      if (g?.page !== undefined) {
+        const page = g.page, at = `workGroups[${i}].page`;
+        if (typeof page?.id !== 'string' || !/^[a-z][a-z\d]*(?:-[a-z\d]+)*$/.test(page.id)) fail(`${at}.id`, '請用小寫英數與連字號，例如 domain-3');
+        else if (workIds.has(page.id) || (plan.questions ?? []).some((q) => q.id === page.id)) fail(`${at}.id`, `${page.id} 和工作卡或問題代號重複`);
+        else if (pageIds.has(page.id)) fail(`${at}.id`, `${page.id} 重複`);
+        else pageIds.add(page.id);
+        embedFile(`${at}.file`, page?.file);
+      }
       if (!Array.isArray(g?.works) || !g.works.length) return fail(`workGroups[${i}].works`, '至少要有一張工作卡');
       for (const id of g.works) {
         if (!workIds.has(id)) fail(`workGroups[${i}].works`, `${id} 不是本計畫的工作卡`);
@@ -789,6 +817,12 @@ export function validatePlan(plan: Plan, planDir: string): PlanIssue[] {
 
   (plan?.works ?? []).forEach((w, i) => {
     const p = `works[${i}]`;
+    if (w.reading !== undefined) {
+      embedFile(`${p}.reading.file`, w.reading?.file);
+      const omit: unknown = w.reading?.omit;
+      if (omit !== undefined && (!Array.isArray(omit) || !omit.length || omit.some((x) => !READING_OMIT.includes(x)) || new Set(omit).size !== omit.length))
+        fail(`${p}.reading.omit`, '要是不重複的 ' + READING_OMIT.join('、') + ' 清單');
+    }
     text(`${p}.name`, w.name, FIELD_LIMITS.workName);
     if (![1, 2, 3, 4, 5].includes(w.stars)) fail(`${p}.stars`, '要是 1–5');
     text(`${p}.summary`, w.summary, FIELD_LIMITS.summary);

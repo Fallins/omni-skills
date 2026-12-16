@@ -6,6 +6,7 @@ import { copyCsvName, PO_REVIEW_CSS } from './plan-po-review-render.ts';
 import { PO_MODEL_CSS } from './plan-po-model.ts';
 import {updateLines} from './plan-update-summary.ts';
 import { readFileSync } from 'node:fs';
+import { bindEmbeds, embedDocument, EMBED_CSS } from './plan-embed.ts';
 import {workLocalBehavior,workResourceTables,workTableCss} from './plan-work-tables.ts';
 import { ruleAnnotations } from './plan-copy-render.ts';
 import {developmentHtml,developmentMarkdown,DEVELOPMENT_CSS} from './plan-development-render.ts';
@@ -21,7 +22,7 @@ import { batchFlowCss, bindBatchFlows, FLOW_TIPS, renderBatchFlow } from './plan
 export { compressCodes };
 import type { ImageEntry } from './plan-images.ts';
 import { figureVersionNote } from './plan-images.ts';
-import type { Block, DocIndex, Evidence, Figure, Item, LedgerEntry, Mark, Plan, Question, ScopeRow, Section, Source, SpecRule, Trace, Work } from './plan-schema.ts';
+import type { Block, DocIndex, Evidence, Figure, Item, LedgerEntry, Mark, Plan, Question, ReadingOmit, ScopeRow, Section, Source, SpecRule, Trace, Work } from './plan-schema.ts';
 import { DEVICE_LABEL, IMPACTS, IMPACT_LABEL, apiPath, isPlanRelativeFile, isRuleImage, resolveDesignNode } from './plan-schema.ts';
 import { PORT_LABEL, STATE_LABEL, type ApiSnapshots, type ScreenState } from './plan-po.ts';
 import type { DiagramSrc, SharedPart } from './plan-po-render.ts';
@@ -520,7 +521,8 @@ function depNames(plan: Plan, w: Work, link = (id: string) => `${id} ${workName(
     const groups = new Map<string, string[]>();
     for (const d of list) groups.set(d.note, [...(groups.get(d.note) ?? []), d.id]);
     return [...groups]
-      .map(([note, ids]) => (ids.length >= 4 ? `${compressCodes(ids).join('、')}（${note}）` : ids.map((id) => `${link(id)}（${note}）`).join('、')))
+      // 說明已包含在卡名裡（例如卡名「接口型別…」、說明「型別」）就不再加括號，避免重複
+      .map(([note, ids]) => (ids.length >= 4 ? `${compressCodes(ids).join('、')}（${note}）` : ids.map((id) => workName(plan, id).includes(note) ? link(id) : `${link(id)}（${note}）`).join('、')))
       .join('、');
   };
   const hard = w.dependsOn.filter(isHard);
@@ -1170,6 +1172,9 @@ function htmlResolvedQuestions(plan: Plan, questions: ReturnType<typeof resolved
 /** 圖片的實際 src。plan.ts 會換成內嵌的 data URI，讓 HTML 單檔也能看到圖。 */
 type ImageResolver = (src: string, rasterOnly?: boolean) => string;
 let resolveImage: ImageResolver = (src) => src;
+/** 原樣嵌入的 HTML（檔名 → 內容）：分組頁與閱讀層；沒給內容的就不嵌入 */
+let embedDocs: Record<string, string> = {};
+export const ORIGINAL_CARD_TITLE = '原卡：完整欄位與程式證據';
 
 /** 說明小圖示：點一下展開，不用程式也能用（details）。列印時直接展開。 */
 let helpIndex = 0;
@@ -1211,7 +1216,13 @@ interface PageDef {
   group: string;
   /** 目錄小標題（同一 group 內） */
   sub?: string;
+  /** 分組頁：目錄裡直接用分組標題當連結 */
+  groupPage?: boolean;
+  /** 工作卡有閱讀層，原卡收合在下方 */
+  reading?: boolean;
   code?: string;
+  /** 只顯示在目錄名稱後的標記 */
+  navTag?: string;
   workIndex?: number;
   body: string;
 }
@@ -1328,6 +1339,11 @@ ${!print ? `<details><summary>分批流程圖（${plan.works.length} 項工作�
   for (let wi = 0; wi < plan.works.length; wi += 1) {
     const w = plan.works[wi];
     const wp = `works[${wi}]`;
+    const group = plan.workGroups?.find((g) => g.works.includes(w.id));
+    if (group?.page && embedDocs[group.page.file] !== undefined && plan.works.findIndex((x) => group.works.includes(x.id)) === wi) {
+      pages.push({ id: group.page.id, nav: group.name, group: '工作卡', sub: group.name, groupPage: true,
+        body: `<h2>${esc(group.name)}</h2>${embedDocument(embedDocs[group.page.file], { print }).markup}` });
+    }
     const blocked = blockerList(
       w.blockedBy.map(id => questionLink(plan, id) + ' ' + impactTag(plan.questions.find(q => q.id === id)?.impact ?? 'start')),
       w.blockedNote ? wrapText(inline(w.blockedNote), `${wp}.blockedNote`, true) : '',
@@ -1339,6 +1355,8 @@ ${!print ? `<details><summary>分批流程圖（${plan.works.length} 項工作�
     const startHtml = editableMode
       ? `${wrapText(inline(w.start), `${wp}.start`, true)}${w.startNote ? `${sentenceBreak(w.start)}${wrapText(inline(w.startNote), `${wp}.startNote`, true)}` : ''}`
       : inline(sentences(w.start, w.startNote));
+    // 閱讀層取代的原卡區塊只在 HTML 省略；Markdown 仍輸出完整原卡
+    const omitted = (part: ReadingOmit) => Boolean(w.reading?.omit?.includes(part) && embedDocs[w.reading.file] !== undefined);
     const intro = `<p class="summary" data-block="summary"${attrPath(`${wp}.summary`)}>${inline(w.summary)}</p>`;
     const sharedPo = rows ? '' : workSpecLinks(plan,w,'',false);
     const coordination = `<h3>負責與開工</h3><dl class="facts" data-block="owner">
@@ -1348,7 +1366,7 @@ ${rows && w.ports?.length ? '<dt>負責端</dt><dd>'+w.ports.map(port => PORT_LA
 <dt>要等${depTip}</dt><dd data-block="dependencies"${attrPath(`${wp}.dependsOn`, true)}>${depNames(plan, w, (id) => `${link(`#${id}`, `${id} ${esc(workName(plan, id))}`)}`)}</dd>
 <dt>可同時做${parTip}</dt><dd${attrPath(`${wp}.parallelWith`, true)}>${w.parallelWith.map((id) => `${link(`#${id}`, `${id} ${esc(workName(plan, id))}`)}`).join('、')}${w.parallelWith.length && w.parallelNote ? '。' : ''}${w.parallelNote ? wrapText(inline(w.parallelNote), `${wp}.parallelNote`, true) : ''}</dd>
 <dt>卡住的問題</dt><dd data-block="blocked"${attrPath(`${wp}.blockedBy`, true)}>${blocked}</dd></dl>
-${!rows || w.keyPoints.length ? `<h3>重點</h3>${htmlItems(w.keyPoints, `${wp}.keyPoints`, Boolean(rows))}` : ''}
+${(!rows || w.keyPoints.length) && !omitted('keyPoints') ? `<h3>重點</h3>${htmlItems(w.keyPoints, `${wp}.keyPoints`, Boolean(rows))}` : ''}
 ${
   !rows && w.details
     ? `<details${print ? ' open' : ''}${attrListPath(`${wp}.details.blocks`)}><summary>${wrapText(esc(w.details.title),`${wp}.details.title`)}（${w.details.blocks.length} 項）</summary>${htmlBlocks(w.details.blocks, `${wp}.details.blocks`)}</details>`
@@ -1360,9 +1378,11 @@ ${
 <h3>${rows ? '工作風險' : '風險'}</h3><p data-block="risk"${attrPath(`${wp}.risk`)}>${inline(w.risk)}</p>`;
     const sources = htmlSources(w.sources);
     let card: string;
+    const reading = w.reading ? embedDocs[w.reading.file] : undefined;
     if (rows) {
       const view = cardProjection(w, rows);
-      const scope = plan.po ? projectWorkPo(plan,w) : undefined;
+      const projected = plan.po ? projectWorkPo(plan,w) : undefined;
+      const scope = projected && omitted('logic') ? {...projected, logic: []} : projected;
       const parts = scope ? workPoSections(plan,w,scope,{inline,print}) : {process:'',notes:'',tests:''};
       const changes = cardChanges(plan, view, false, print), keep = cardChanges(plan, view, true, print);
       const peers = [...view.shared].map(([peer, sections]) => '<p>'+literal([...sections].join('、'))+'的共用規則見 '+workLink(plan,peer)+'。</p>').join('');
@@ -1409,7 +1429,10 @@ ${
       sub: plan.workGroups?.find((g) => g.works.includes(w.id))?.name,
       code: w.id,
       workIndex: wi,
-      body: `<h2 data-block="name"${w.resourceReview ? ' data-review-resources' : ''}><span class="code">${w.id}</span>${wrapText(esc(w.name), `${wp}.name`)} <span class="stars" data-block="stars"${attrPath(`${wp}.stars`, true)}>${stars(w.stars)}</span>${cardUpdate(plan,w.id)}</h2>${card}`,
+      reading: reading !== undefined,
+      body: `<h2 data-block="name"${w.resourceReview ? ' data-review-resources' : ''}><span class="code">${w.id}</span>${wrapText(esc(w.name), `${wp}.name`)} <span class="stars" data-block="stars"${attrPath(`${wp}.stars`, true)}>${stars(w.stars)}</span>${cardUpdate(plan,w.id)}</h2>${
+        reading === undefined ? card : '<div class="work-reading">' + embedDocument(reading, { print }).markup + '</div>' +
+          '<details class="original-card" data-original-card' + (print ? ' open' : '') + '><summary>' + ORIGINAL_CARD_TITLE + '</summary>' + card + '</details>'}`,
     });
   }
 
@@ -1563,7 +1586,7 @@ code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--
 .toc h5{margin:var(--s4) 0 var(--s1);font-size:var(--small);letter-spacing:.08em;color:var(--muted)}
 .toc h6{margin:var(--s3) 0 var(--s1);padding:0 var(--s2);font-size:var(--small);font-weight:var(--medium);color:var(--ink)}
 .toc a{display:flex;justify-content:space-between;gap:var(--s2);padding:var(--s1) var(--s2);border-radius:6px;color:var(--ink);font-size:var(--small);line-height:1.45}
-.toc a:hover{background:var(--soft);text-decoration:none}.toc a .s{color:var(--act);font-size:var(--small);white-space:nowrap}
+.toc a:hover{background:var(--soft);text-decoration:none}.toc a .s{color:var(--act);font-size:var(--small);white-space:nowrap}.toc a small{font-size:inherit;color:var(--muted);white-space:nowrap}
 main{margin-left:var(--nav);padding:var(--s8) var(--s8) var(--s8);max-width:calc(var(--nav) + 1120px)}
 .js .page{display:none}.js .page.active{display:block}
 .no-js .page{border-bottom:1px solid var(--line);padding-bottom:var(--s8);margin-bottom:var(--s8)}.no-js .pager{display:none}
@@ -2013,9 +2036,12 @@ export function renderHtml(
     rules?: SpecRule[];
     referenceAppendix?: boolean;
     copyCsv?: string;
+    /** workGroups[].page.file、works[].reading.file → 檔案內容；給了才嵌入 */
+    embeds?: Record<string, string>;
   } = {},
 ): string {
   if (opts.rules) opts={...opts,rules:readableSources(opts.rules)};
+  embedDocs = opts.embeds ?? {};
   const print = Boolean(opts.print);
   manifest = opts.manifest ?? [];
   resolveImage = opts.image ?? ((src) => src);
@@ -2031,6 +2057,10 @@ export function renderHtml(
     }
     helpIndex = 0;
     const pages = buildPages(plan, print, opts.coverage, opts.rules, opts.resourceWarnings, opts.referenceAppendix, opts.copyCsv);
+    const pageIds = pages.map((p) => p.id);
+    const twice = pageIds.find((id, i) => pageIds.indexOf(id) !== i);
+    if (twice) throw new Error('頁面 id 重複：' + twice);
+    const embeds = pages.some((p) => p.groupPage || p.reading);
     const progress = !print && (ledgerMap || (opts.coverage && plan.coverage?.sections));
     const progressKey = JSON.stringify('plan-spec-map:' + plan.ticket).replace(/</g, '\\u003c');
     const gallery = !print && pages.some(p=>p.body.includes('class="shot"')) ? dialog('reader-gallery','<span class="lb-title" aria-live="polite">圖片</span>',
@@ -2044,8 +2074,9 @@ export function renderHtml(
         .filter((p) => p.group === g)
         .map((p, i, list) => {
           const w = plan.works.find((x) => x.id === p.code);
+          if (p.groupPage) return link('#'+p.id,'<span>'+esc(p.nav)+'</span>',{class:'toc-sub'});
           const sub = p.sub && p.sub !== list[i - 1]?.sub ? `<h6>${esc(p.sub)}</h6>` : '';
-          return sub + link('#'+p.id,'<span>'+esc(p.nav)+'</span>'+(w ? '<span class="s">'+stars(w.stars)+'</span>' : ''),p.code ? {title:'代號 '+p.code} : {});
+          return sub + link('#'+p.id,'<span>'+esc(p.nav)+(p.navTag ? ' <small>（'+esc(p.navTag)+'）</small>' : '')+'</span>'+(w ? '<span class="s">'+stars(w.stars)+'</span>' : ''),p.code ? {title:'代號 '+p.code} : {});
         })
         .join('')}`)
       .join('');
@@ -2063,16 +2094,17 @@ export function renderHtml(
 <html lang="zh-Hant" class="no-js"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
 <style>${tokenCss}${CSS}${trackings.has(plan)?trackingCss:''}${plan.readingGuide?.length ? READING_CSS : ''}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS + PO_MODEL_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
-${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
+${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${embeds ? EMBED_CSS : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
 <body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>
 <main>
 ${pageHtml}
 </main>
-${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>${trackings.has(plan)?'('+bindTracking.toString()+')();':''}(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchFlows.toString()})();</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
+${gallery}${progress ? `<script>(${specMapProgress.toString()})(${progressKey},${JSON.stringify(R.next)});</script>` : ''}${!print && ledgerMap ? `<script>(${ledgerMapFilters.toString()})();</script>` : ''}${print ? '' : `<script>${trackings.has(plan)?'('+bindTracking.toString()+')();':''}(${planPager.toString()})(); (${bindUi.toString()})(); (${bindBatchFlows.toString()})();${embeds ? '('+bindEmbeds.toString()+')();' : ''}</script>`}${!print && apiPopup(plan) ? apiDialog(plan, opts.snapshots ?? {}) : ''}${tailInsert}</body></html>
 `;
   } finally {
     editableMode = false;
     traceCtx = undefined;
+    embedDocs = {};
   }
 }
 

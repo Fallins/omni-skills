@@ -63,7 +63,10 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
     ids = new Map<string, Element[]>(),
     issues: UiIssue[] = [];
   const pages = new Map<Element, string>();
+  // template 內是原樣嵌入的另一份文件（分組頁），不算計畫書的頁面、id 與樣式。
+  const embedded = (n: Element) => !!closest(n.parent, (p) => p.tag === 'template');
   for (const n of nodes) {
+    if (embedded(n)) continue;
     if (has(n, 'data-page') || cls(n, 'page')) pages.set(n, n.attrs.id || n.attrs['data-page']);
     if (n.attrs.id) {
       const list = ids.get(n.attrs.id) ?? [];
@@ -176,7 +179,7 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
     }
   }
   for (const n of nodes) {
-    if (n.tag === 'style') {
+    if (n.tag === 'style' && !embedded(n)) {
       for (const css of contents(n)
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .matchAll(/([^{}]+)\{([^{}]*)\}/g))
@@ -376,9 +379,11 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         contents(parts[i]).length > 3)) fail('change-line', n, '現在與改成各需一行');
     }
     const resourceState = n.tag === 'summary' ? apiState(n.parent) : undefined;
-    if (n.tag === 'summary' && !(resourceState && contents(n)===READER_LABELS.workApi+workApiSummary(resourceState)) && !/（[^（）]*\d+[^（）]*）/.test(contents(n))) fail('fold-count', n, contents(n));
-    if (n.tag === 'details') {
-      const parent = closest(n.parent, (p) => p.tag === 'details');
+    // 閱讀層下方的原卡是整張卡的外層收合：標題不計筆數，也不算原卡內收合的一層
+    const originalCard = (p: Element | undefined) => !!p && p.tag === 'details' && has(p, 'data-original-card');
+    if (n.tag === 'summary' && !originalCard(n.parent) && !(resourceState && contents(n)===READER_LABELS.workApi+workApiSummary(resourceState)) && !/（[^（）]*\d+[^（）]*）/.test(contents(n))) fail('fold-count', n, contents(n));
+    if (n.tag === 'details' && !originalCard(n)) {
+      const parent = closest(n.parent, (p) => p.tag === 'details' && !originalCard(p));
       if (
         parent &&
         !(cls(parent, 'rule-section') && (cls(n, 'review-more') || !!n.children.find((c) => has(c, 'data-rule-group')))) &&
@@ -398,7 +403,8 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
       kind &&
       block &&
       openBlocks[kind]?.includes(block) &&
-      closest(n, (p) => p.tag === 'details' || inDialog(p) || has(p, 'hidden')) &&
+      // 有閱讀層時整張原卡收在 data-original-card 裡，原卡內部仍照原規則檢查
+      closest(n, (p) => (p.tag === 'details' && !has(p, 'data-original-card')) || inDialog(p) || has(p, 'hidden')) &&
       !(kind==='work' && ((block==='design' && !!closest(n,p=>cls(p,'po-report-fold') && p.attrs['data-report-fold']==='design-nodes')) ||
         (['changes','keep'].includes(block) && cls(n,'po-report-fold') && n.attrs['data-report-fold']==='rule-bucket')))
     )
@@ -487,6 +493,8 @@ function inspectPages(width: number): BrowserIssue[] {
   for (const page of pages) {
     const link=links.find(a=>a.hash.slice(1)===page.id);
     link?.click();
+    // 閱讀層下方收合的原卡：展開後照一般工作卡量測
+    for (const original of page.querySelectorAll<HTMLDetailsElement>('details[data-original-card]')) original.open = true;
     if (!page.classList.contains('active')) {
       errors.push({rule:'page-navigation',page:page.id,selector:'#'+page.id,text:'無法從目錄進入頁面'});
       continue;
@@ -633,6 +641,7 @@ async function inspectInteractions(width: number): Promise<BrowserIssue[]> {
     if(content && !content.querySelector('tbody tr,.pcard,.rule,.logic,.stage-card,.scroll svg,.flow,ol li,.gaps li,[id^="po-"]'))
       fail('empty-page','#'+p.id,'共用規格頁缺少資料',p.id);
     go(p.id);
+    for (const original of all<HTMLDetailsElement>('details[data-original-card]',p)) original.open = true;
     for (const flow of all<HTMLElement>('.bf',p)) {
       const fold=flow.closest('details');
       const wasOpen=fold?.open;
@@ -941,7 +950,8 @@ export function browserCheck(file: string): BrowserIssue[] {
       for(const [i,issue] of found.entries()){
         if(issue.rule==='initial-content')run('open',pathToFileURL(path).href);
         else evaluate('document.querySelectorAll(".toc a").forEach(a=>{if(a.hash==='+JSON.stringify('#'+issue.page)+')a.click()})');
-        evaluate('(()=>{const el=document.querySelector('+JSON.stringify(issue.selector)+');if(el){el.dispatchEvent(new CustomEvent("show-ledger-target",{bubbles:true}));el.scrollIntoView({block:"center"})}})()');
+        // 卡號頁 id 以數字開頭（例如 11-1），'#11-1' 不是合法選擇器：開頭的 #id 改用 getElementById 找，其餘照原選擇器
+        evaluate('(()=>{const s='+JSON.stringify(issue.selector)+';const m=/^#([^\\s.>[:]+)\\s*(.*)$/.exec(s);const root=m?document.getElementById(m[1]):document;const el=m?(m[2]?root?.querySelector(m[2]):root):document.querySelector(s);if(el){el.dispatchEvent(new CustomEvent("show-ledger-target",{bubbles:true}));el.scrollIntoView({block:"center"})}})()');
         mkdirSync(evidence,{recursive:true});
         issue.screenshot=join(evidence,width+'-'+(i+1)+'-'+issue.rule+'.png');
         run('screenshot',issue.screenshot);
