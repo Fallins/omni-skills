@@ -115,6 +115,7 @@ test('情境、文案、階段的缺漏只提醒不擋', () => {
 
 test('快照淨化：只留白名單標籤，連結只留 http(s)，殘留的角括號轉成文字', () => {
   assert.equal(cleanSnapshot('<p onclick="x()">嗨</p><script>alert(1)</script>'), '<p>嗨</p>');
+  assert.equal(cleanSnapshot('<p><del data-x="1">舊欄位</del><s>a</s></p>'), '<p><del>舊欄位</del><s>a</s></p>');
   assert.equal(cleanSnapshot('<a href="javascript:alert(1)">x</a>'), '<a>x</a>');
   assert.equal(cleanSnapshot('<a href="https://example.com/a?b=1&c=2" style="x">x</a>'), '<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">x</a>');
   assert.equal(cleanSnapshot('<td colspan="2" class="x">a</td>'), '<td colspan="2">a</td>');

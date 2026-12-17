@@ -400,7 +400,7 @@ test('workGroups adds sub-headings under the work cards in the table of contents
   const ids = p.works.map((w) => w.id);
   p.workGroups = [{ name: '1 導航', works: ids.slice(0, 1) }, { name: '2 資料', works: ids.slice(1) }];
   assert.deepEqual(validatePlan(p, fixtureDir()), []);
-  const toc = renderHtml(p).split('<aside class="toc">')[1].split('</aside>')[0];
+  const toc = renderHtml(p).split('<aside class="toc" id="plan-toc">')[1].split('</aside>')[0];
   const work = toc.split('<h5>工作卡</h5>')[1].split('<h5>')[0];
   assert.match(work, new RegExp('^<h6>1 導航</h6><a href="#' + ids[0] + '"'));
   assert.equal(work.match(/<h6>/g)?.length, 2);
@@ -427,7 +427,7 @@ test('a work group page embeds a standalone HTML document and makes the group he
   assert.deepEqual(validatePlan(p, fixtureDir()).map((e) => e.path), ['workGroups[0].page.file']);
   assert.deepEqual(validatePlan(p, dir), []);
   const html = renderHtml(p, { embeds: { 'guide.html': GROUP_DOC } });
-  const toc = html.split('<aside class="toc">')[1].split('</aside>')[0].split('<h5>工作卡</h5>')[1].split('<h5>')[0];
+  const toc = html.split('<aside class="toc" id="plan-toc">')[1].split('</aside>')[0].split('<h5>工作卡</h5>')[1].split('<h5>')[0];
   assert.match(toc, new RegExp('^<a href="#domain-1" class="toc-sub"><span>1 導航</span></a><a href="#' + ids[0] + '"'));
   assert.equal(toc.match(/<h6>/g)?.length, 1, '沒有分組頁的分組仍是純文字小標');
   const page = html.split('<section class="page" id="domain-1"')[1].split('</nav></section>')[0];
@@ -482,9 +482,21 @@ test('a work card reading layer goes on top and the generated card folds below i
   assert.equal(page(html, second), page(before, second), '沒有閱讀層的卡維持原樣');
   assert.deepEqual(uiCheck(html).filter((e) => e.page === first), []);
   const printed = renderHtml(p, { print: true, embeds: { 'cards/T1.html': layer } });
+  assert.match(html, /<\/aside><button type="button" class="toc-toggle"[^>]*aria-controls="plan-toc" aria-expanded="true" aria-label="收合目錄"/);
+  assert.doesNotMatch(printed, /<button[^>]*toc-toggle/, '列印版沒有目錄，也不放收合鈕');
   assert.match(printed, /<details class="original-card" data-original-card open>/);
   assert.deepEqual(uiCheck(printed, { print: true }).filter((e) => e.page === first), []);
   assert.doesNotMatch(renderHtml(p), /original-card/);
+});
+
+test('images inside an embedded card page bring the lightbox with them', () => {
+  const p = plan();
+  for (const w of p.works) delete w.figure;
+  p.works[0].reading = { file: 'cards/T1.html' };
+  const withImage = (body: string) => renderHtml(p, { embeds: { 'cards/T1.html': '<html><body>' + body + '</body></html>' } });
+  const bare = (html: string) => /<dialog id="reader-gallery"/.test(html);
+  assert.ok(bare(withImage('<figure><img src="a.png" alt="圖"></figure>')));
+  assert.ok(bare(withImage('<div style="background-image:url(a.png)"></div>')), '用背景圖裁切的圖也能放大');
 });
 
 test('reading.omit hides the replaced original-card blocks in HTML only', () => {
@@ -1078,7 +1090,7 @@ test('editable option emits accurate data-path and data-list-path only in paged 
   }
 
   // Generated/computed regions must NOT carry data-path
-  const toc = editableHtml.match(/<aside class="toc">[\s\S]*?<\/aside>/)?.[0] ?? '';
+  const toc = editableHtml.match(/<aside class="toc" id="plan-toc">[\s\S]*?<\/aside>/)?.[0] ?? '';
   const overview = editableHtml.match(/<section class="page" id="overview"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
   const codes = editableHtml.match(/<section class="page" id="appendix-codes"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
   assert.ok(toc && !toc.includes('data-path='), 'toc must not have data-path');

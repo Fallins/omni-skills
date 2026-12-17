@@ -421,7 +421,7 @@ export function loadApiSnapshots(dir: string, ticket: string, snapshotFile?: str
   return out;
 }
 
-const SNAP_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'code', 'pre', 'b', 'strong', 'i', 'em', 'br', 'a', 'blockquote']);
+const SNAP_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'code', 'pre', 'b', 'strong', 'i', 'em', 'del', 's', 'br', 'a', 'blockquote']);
 const escText = (s: string) => s.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**

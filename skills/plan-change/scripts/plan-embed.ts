@@ -99,6 +99,30 @@ export function bindEmbeds(): void {
     return 0;
   };
   for (const [host, root] of roots) {
+    // 嵌入內容的圖片可點開燈箱（燈箱在 planPager，收 data-zoom）；連結或按鈕裡的圖保留原本的動作
+    if (document.getElementById('reader-gallery')) {
+      for (const image of Array.from(root.querySelectorAll<HTMLElement>('img,[style*="background-image"]'))) {
+        if (image.closest('a,button,summary')) continue;
+        // 一個 figure 放多張圖時，圖說緊接在各自的圖後面
+        const next = image.nextElementSibling;
+        const caption = (next?.tagName === 'FIGCAPTION' ? next : image.closest('figure')?.querySelector('figcaption'))?.cloneNode(true) as HTMLElement | undefined;
+        caption?.querySelectorAll('a').forEach(a => a.remove());
+        const label = caption?.textContent?.trim() || image.getAttribute('alt')?.trim() || '圖片';
+        image.dataset.zoom = label;
+        image.tabIndex = 0;
+        image.setAttribute('role', 'button');
+        image.setAttribute('aria-haspopup', 'dialog');
+        image.setAttribute('aria-label', '放大圖片：' + label);
+        image.style.cursor = 'zoom-in';
+      }
+      root.addEventListener('keydown', (event) => {
+        const e = event as KeyboardEvent;
+        const image = (e.target as Element | null)?.closest?.<HTMLElement>('[data-zoom]');
+        if (!image || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        image.click();
+      });
+    }
     root.addEventListener('click', (event) => {
       const e = event as MouseEvent;
       const a = (e.target as Element | null)?.closest?.('a[href^="#"]');

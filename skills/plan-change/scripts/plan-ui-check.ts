@@ -435,7 +435,7 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
       const expanded = /^(true|false)$/.test(n.attrs['aria-expanded'] ?? ''),
         pressed = /^(true|false)$/.test(n.attrs['aria-pressed'] ?? '');
       const host = closest(n, inDialog);
-      if (!['secondary', 'filter', 'dialog-tool', 'dialog-close', 'help', 'thumbnail', 'continue'].includes(ui))
+      if (!['secondary', 'filter', 'dialog-tool', 'dialog-close', 'help', 'thumbnail', 'continue', 'toc-toggle'].includes(ui))
         fail('button-kind', n, contents(n));
       else if (
         ui === 'secondary' &&
@@ -457,6 +457,8 @@ export function uiCheck(html: string, options: {print?: boolean} = {}): UiIssue[
         fail('dialog-close', n, contents(n));
       else if (ui === 'help' && (!target || !inDialog(target))) fail('help-target', n, contents(n));
       else if (ui === 'continue' && !target) fail('continue-target', n, contents(n));
+      else if (ui === 'toc-toggle' && (!expanded || !target || !cls(target, 'toc') || !n.attrs['aria-label']))
+        fail('toc-toggle', n, n.attrs['aria-label'] ?? '');
     }
     if (
       cls(n, 'review-more') &&

@@ -375,9 +375,11 @@ export function modelMarkdown(plan: Plan, prefix: string, manifest: readonly Ima
 export function reviewUseHtml(plan: Plan, item: {id: string; work?: string; use?: ReviewLinks}, card?: string, section: 'all' | 'refs' | 'works' = 'all'): string {
   const refs = item.use;
   if (!refs) return '';
+  // 工作卡改用閱讀版並省略邏輯區塊時，卡裡沒有這段邏輯的錨點，改連到卡片開頭。
+  const at = (id: string) => item.id.startsWith('L') && !plan.works.find(w => w.id === id)?.reading?.omit?.includes('logic') ? id + '-' + item.id : id;
   const scopes = (refs.works ?? []).filter(w => !card || w.id === card).map(w => '<li>' +
-    work(plan, w.id, item.id.startsWith('L') ? w.id + '-' + item.id : w.id) + ' · ' + esc(w.scope) + '</li>');
-  if (!card && item.work && !refs.works?.some(w => w.id === item.work)) scopes.unshift('<li>主責 ' + work(plan, item.work, item.id.startsWith('L') ? item.work + '-' + item.id : item.work) + '</li>');
+    work(plan, w.id, at(w.id)) + ' · ' + esc(w.scope) + '</li>');
+  if (!card && item.work && !refs.works?.some(w => w.id === item.work)) scopes.unshift('<li>主責 ' + work(plan, item.work, at(item.work)) + '</li>');
   return (section !== 'works' && (refs.rules ?? []).length ? reportReferences(refs.rules!.map(id=>({kind:'spec' as const,id}))) : '') +
     (section !== 'works' && (refs.sharedRules ?? []).length ? '<p>共同判斷　' + refs.sharedRules!.map(poLink).join('、') + '</p>' : '') +
     (section !== 'refs' && scopes.length ? '<div><b>' + (card ? '本卡適用範圍' : '適用工作卡') + '</b><ul>' + scopes.join('') + '</ul></div>' : '');

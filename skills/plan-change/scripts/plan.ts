@@ -21,10 +21,10 @@ import { browserCheck, uiCheck } from './plan-ui-check.ts';
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {attachReport} from './plan-tracking.ts';
+import {attachReport, publishCopy} from './plan-tracking.ts';
 import { isMain, lintPlan } from './lint-plan.ts';
 import { checkCoverage, checkLedger, checkQuotes, checkSections, checkTraces, loadIndex, loadLedgerRules } from './plan-coverage.ts';
 import {hasPoDeliveryPolicy, planJsonPath} from './plan-files.ts';
@@ -275,6 +275,78 @@ export function shareRepeatedImages(html: string): string {
   return out.slice(0, at) + script + out.slice(at);
 }
 
+/** 發布版的圖片改放外部檔案並以內容命名：同一張圖只存一份，改版時沒變的圖不會重複佔空間。SVG 維持內嵌。 */
+export function externalizeImages(html: string): { html: string; images: Map<string, Buffer> } {
+  const images = new Map<string, Buffer>();
+  const out = html.replace(/<img src="data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+=*)"/g, (_whole, type: string, data: string) => {
+    const bytes = Buffer.from(data, 'base64');
+    const name = 'img/' + createHash('sha256').update(bytes).digest('hex').slice(0, 20) + '.' + (type === 'jpeg' ? 'jpg' : type);
+    images.set(name, bytes);
+    return `<img loading="lazy" src="${name}"`;
+  });
+  return { html: out, images };
+}
+
+/** 開頁時把共用清單與收合鈕放回原位。內容和瘦身前逐字相同。 */
+const RESTORE = `(()=>{const t=JSON.parse(document.getElementById('shared-quotes').textContent);
+for(const u of document.querySelectorAll('ul[data-quotes]')){u.innerHTML=u.dataset.quotes.split(' ').map(i=>t[i]).join('');u.removeAttribute('data-quotes')}
+for(const i of document.querySelectorAll('i[data-fold]')){const b=document.createElement('button');b.type='button';b.dataset.collapse='';b.setAttribute('aria-controls',i.parentElement.id);b.setAttribute('aria-expanded','true');b.dataset.ui='secondary';b.textContent='收合';i.replaceWith(b)}})()`;
+
+/**
+ * 發布檔瘦身：同一條規則原文在「引用原文」「整節其他規則」重複數十次，改成全頁共用一份，開頁時還原。
+ * 腳本裡的 </pre> 不縮寫：發布端的憑證檢查靠它認出 API 範例的佔位文字。
+ * GitLab 單檔上限 5 MiB；清單含本機連結時不動，讓收錄工具照常檢查。
+ */
+export function shareRepeatedQuotes(html: string): string {
+  const shared = new Map<string, number>();
+  const item = '<li><a href="#rule-[^"]+" class="chip">(?:(?!</li>|<ul)[\\s\\S])*</li>';
+  const lists = html.replace(new RegExp('<ul>((?:' + item + ')+)</ul>', 'g'), (whole, body: string) => {
+    if (/(?:href|src)="(?!#|https?:)/.test(body)) return whole;
+    const ids = [...body.matchAll(new RegExp(item, 'g'))].map(([li]) => {
+      if (!shared.has(li)) shared.set(li, shared.size);
+      return shared.get(li);
+    });
+    return `<ul data-quotes="${ids.join(' ')}"></ul>`;
+  });
+  if (!shared.size || !lists.includes('</body>')) return html;
+  const folded = lists.replace(/(<div class="ui-panel" id="([^"]+)"[^>]*>(?:(?!<div class="ui-panel")[\s\S])*?)<button type="button" data-collapse="" aria-controls="([^"]+)" aria-expanded="true" data-ui="secondary">收合<\/button><\/div>/g,
+    (whole, before: string, id: string, controls: string) => id === controls ? before + '<i data-fold></i></div>' : whole);
+  const compact = folded.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, (script) => script.replace(/\\u003c\/(?!pre>)/g, '<\\/').replace(/\\u003c(?=[a-z])(?!script)/gi, '<'));
+  const data = JSON.stringify([...shared.keys()]).replace(/<\//g, '<\\/').replace(/<(?=!|script)/gi, '\\u003c');
+  const at = compact.lastIndexOf('</body>');
+  return compact.slice(0, at) + `<script type="application/json" id="shared-quotes">${data}</script><script>${RESTORE}</script>` + compact.slice(at);
+}
+
+const LOCAL_LINK = /<a\b[^>]*\shref="(?!#|https?:|mailto:|tel:)([^"]+)"[^>]*>/g;
+
+/**
+ * 產出發布用的資料夾：待審核的卡只留標題，圖片放 img/，並帶上主檔直接連到的附件。
+ * 附件裡再連出去的本機檔案不收，只留文字。本機的完整版不會被改動。
+ */
+export function writePublication(dir: string, base: string, out: string, html: string, anchors: Map<string, string>): string[] {
+  const target = resolve(out), entry = join(target, base + '.html');
+  if (!relative(target, resolve(dir)).startsWith('..')) throw new Error('發布資料夾不能是計畫所在的資料夾或它的上層');
+  if (existsSync(target) && readdirSync(target).length && !(existsSync(entry) && readFileSync(entry, 'utf8').includes(GENERATED_MARK))) throw new Error('發布資料夾已有其他檔案，請換一個空資料夾：' + out);
+  const linked = html.replace(/href="#([^"]+)"/g, (whole, id: string) => anchors.has(id) ? 'href="#' + anchors.get(id) + '"' : whole);
+  const page = externalizeImages(shareRepeatedQuotes(linked));
+  const files = new Map<string, Buffer>([[base + '.html', Buffer.from(page.html)], ...page.images]);
+  for (const m of page.html.matchAll(LOCAL_LINK)) {
+    const name = decodeURIComponent(m[1].replace(/[?#].*$/, ''));
+    if (files.has(name)) continue;
+    const source = resolve(dir, name);
+    if (relative(resolve(dir), source).startsWith('..')) throw new Error('附件不在計畫資料夾內：' + name);
+    const bytes = readFileSync(source);
+    files.set(name, /\.html$/i.test(name) ? Buffer.from(bytes.toString('utf8').replace(/<a\b[^>]*\shref="(?!#|https?:|mailto:|tel:)[^"]+"[^>]*>([\s\S]*?)<\/a>/g, '$1')) : bytes);
+  }
+  rmSync(target, { recursive: true, force: true });
+  for (const [name, bytes] of files) {
+    const path = join(target, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes);
+  }
+  return [...files.keys()].map((name) => join(target, name));
+}
+
 /**
  * 印 PDF 用的瀏覽器 session。帶上輸出路徑的短雜湊：兩份計畫同時印 PDF 時（例如不同 clone 跑同一張單），不會共用、互相關掉同一個 session。
  */
@@ -284,7 +356,7 @@ export function pdfSession(base: string): string {
 
 export function renderPlan(
   path: string,
-  opts: { pdf?: boolean; browser?: (args: string[]) => void; compress?: Compressor | null; printCompress?: Compressor | null } = {},
+  opts: { pdf?: boolean; publish?: string; browser?: (args: string[]) => void; compress?: Compressor | null; printCompress?: Compressor | null } = {},
 ): RenderResult {
   path=publishedPlanPath(path);
   const immutable=/\/\.po-updates\/[^/]+\/versions\/[a-f0-9]{64}\/files\//.test(path);
@@ -347,6 +419,13 @@ export function renderPlan(
   const snapshots = loadApiSnapshots(dir, plan.ticket, plan.apiSnapshots);
   const embeds = Object.fromEntries([...(plan.workGroups ?? []).map((g) => g.page?.file), ...plan.works.map((w) => w.reading?.file)]
     .filter((file): file is string => !!file).map((file) => [file, readFileSync(join(dir, file), 'utf8')]));
+  if (opts.publish) {
+    const copy = publishCopy(plan);
+    const html = renderHtml(copy.plan, { image: embedded, manifest, snapshots, coverage, rules, referenceAppendix, copyCsv:csvName, head: deliveryMark, resourceWarnings:check.warnings, embeds });
+    const issues = uiCheck(html).map(issue => ({...issue, path:'html#'+issue.page+' '+issue.selector, message:issue.rule+' · '+issue.text}));
+    if (issues.length) return {...check, ok:false, errors:issues, files:[]};
+    return {...check, files: writePublication(dir, basename(base), opts.publish, html, copy.anchors)};
+  }
   const html = renderHtml(plan, { image, manifest, snapshots, coverage, rules, referenceAppendix, copyCsv:csvName, head: deliveryMark, resourceWarnings:check.warnings, embeds });
   const printCompress = opts.pdf && opts.printCompress !== null ? (opts.printCompress ?? (compress ? findCompressor('print') : undefined)) : undefined;
   const printed = opts.pdf ? renderHtml(plan, { print:true, image:embedImage(dir,printCompress),manifest,rules,coverage,referenceAppendix,copyCsv:csvName,resourceWarnings:check.warnings,embeds }) : undefined;
@@ -403,6 +482,7 @@ const USAGE = `用法：
   node plan.ts ui-check <html> [--browser]
   node plan.ts validate <plan.json>
   node plan.ts render <plan.json> [--pdf]
+  node plan.ts render <plan.json> --publish <資料夾>　待審核的卡只留標題，圖片另存
   node plan.ts image add <plan.json> --file <相對路徑> --screen <畫面> --device mobile|pc|tablet|fold --origin figma|spec|capture|other --version <版本> [--source <連結或節點>] [--replace <理由>]
 `;
 
@@ -440,7 +520,12 @@ function main(): void {
     process.stderr.write(USAGE);
     process.exit(2);
   }
-  const result = command === 'validate' ? checkPlan(file) : renderPlan(file, { pdf: rest.includes('--pdf') });
+  const publish = rest.includes('--publish') ? parseFlags(rest.slice(1)).publish : undefined;
+  if (publish !== undefined && (!publish || publish.startsWith('--') || rest.includes('--pdf'))) {
+    process.stderr.write('--publish 要接一個資料夾，且不能和 --pdf 同用\n');
+    process.exit(2);
+  }
+  const result = command === 'validate' ? checkPlan(file) : renderPlan(file, { pdf: rest.includes('--pdf'), publish });
   print(result);
   process.exitCode = result.ok ? 0 : 1;
 }

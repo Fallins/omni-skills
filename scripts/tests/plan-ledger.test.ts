@@ -436,3 +436,13 @@ test('a calculated decision has one implementation and a separate acceptance exa
     assert.ok(!body.includes('total/count'));
   }
 });
+
+test('struck source text stays readable as deleted, including around a link', (t) => {
+  const { p, rules } = setup(t);
+  rules[0].text = '~~舊規則 <b>~~ 新規則';
+  rules[1].text = '~~照 [舊頁](https://example.com/a) 做~~';
+  rules[1].display = [{ text: '~~照 ' }, { link: { label: '舊頁', href: 'https://example.com/a' } }, { text: ' 做~~' }];
+  const html = renderHtml(p, { rules });
+  assert.ok(html.includes('<del>舊規則 &lt;b&gt;</del> 新規則'));
+  assert.match(html, /<del>照 <a [^>]*>舊頁<\/a> 做<\/del>/);
+});

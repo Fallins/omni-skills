@@ -1,7 +1,8 @@
 /** 選填的追蹤閱讀版：有 PLAN_TRACKING_REPORT（po-plan impact 報告）才改排頁面；沒有時輸出不變。 */
 import {filterButton} from './plan-ui.ts';
 import type {Plan} from './plan-schema.ts';
-type Page={id:string;group:string;nav:string;body:string;code?:string;navTag?:string};
+import {developmentPlanHash} from './plan-development.ts';
+type Page={id:string;group:string;nav:string;body:string;code?:string;navTag?:string;reading?:boolean};
 type Difference={id:string;label:string;kind:string;before?:string;after?:string;cards:string[]};
 type FileChange={path:string;cards:string[]};
 type Report={demos:string[];ticket:string;digest:string;at:string;head:string;principles:string[];issues:string[];affected:string[];affectedMs:string[];delta:Difference[];branch:FileChange[];code:{from:string;files:FileChange[]}[];history:{at:string;note:string;head:string}[];progress:Record<string,{state:string;evidence:string}>;docs:{title:string;version:number;file:string}[];groups:{name:string;cards:string[]}[];unreviewed?:string[]};
@@ -9,6 +10,41 @@ export const trackings=new WeakMap<Plan,Report>();
 export function attachReport(plan:Plan,digest:string,r:Report){
   if(!plan.po?.development||plan.ticket!==r.ticket||r.digest!==digest||r.issues.length)throw Error('追蹤報告與計畫不一致。請先執行 audit 並複核。');
   trackings.set(plan,r);
+}
+/** 發布版：待審核的卡只留標題。值是被拿掉的錨點與它所在的頁，供連結改指到該頁。 */
+const published=new WeakMap<Plan,Map<string,string>>();
+export const UNPUBLISHED='審核中，尚未發布';
+/** 回傳一份給發布用的計畫；原計畫與本機的完整版不變。要先有列出待審核卡的追蹤報告。 */
+export function publishCopy(plan:Plan):{plan:Plan;anchors:Map<string,string>;hidden:string[]}{
+  const r=trackings.get(plan);if(!r?.unreviewed)throw Error('發布版要知道哪些卡待審核。請在追蹤設定加 reviewed，重跑 audit，並設定 PLAN_TRACKING_REPORT。');
+  const hidden=new Set(r.unreviewed),shown=(cards:string[])=>!cards.length||cards.some(c=>!hidden.has(c));
+  const files=(v:FileChange[])=>v.filter(f=>shown(f.cards)).map(f=>({...f,cards:f.cards.filter(c=>!hidden.has(c))}));
+  const copy={...plan,works:plan.works.map(w=>hidden.has(w.id)?{...w,summary:UNPUBLISHED+'。'}:w)};
+  const dev=plan.po!.development!;
+  if(dev.basis.plan!==developmentPlanHash(plan))throw Error('計畫內容已變動，請重新核對里程碑與 Demo。');
+  copy.po={...plan.po!,development:{...dev,basis:{...dev.basis,plan:developmentPlanHash(copy)}}};
+  trackings.set(copy,{...r,affected:r.affected.filter(c=>!hidden.has(c)),delta:r.delta.filter(d=>shown(d.cards)).map(d=>({...d,cards:d.cards.filter(c=>!hidden.has(c))})),
+    branch:files(r.branch),code:r.code.map(c=>({...c,files:files(c.files)}))});
+  const anchors=new Map<string,string>();published.set(copy,anchors);
+  return {plan:copy,anchors,hidden:[...hidden]};
+}
+function withhold(p:Plan,r:Report,pages:Page[]){
+  const anchors=published.get(p);if(!anchors)return;
+  const hidden=new Set(r.unreviewed),works=new Set(p.works.map(w=>w.id));
+  const groups=new Set((p.workGroups??[]).filter(g=>g.page&&g.works.every(w=>hidden.has(w))).map(g=>g.page!.id));
+  for(const x of pages){
+    const heading=/<h2\b[\s\S]*?<\/h2>/.exec(x.body)?.[0];
+    if(hidden.has(x.id)||groups.has(x.id)){
+      for(const m of x.body.matchAll(/\sid\s*=\s*"([^"]+)"/g))anchors.set(m[1],x.id);
+      x.body=(heading??'<h2>'+e(x.nav)+'</h2>').replace(' data-review-resources','')+'<p class="track-note">'+UNPUBLISHED+'。'+(works.has(x.id)?'這張卡審過後會補上內容，現在先不要開工。':'這一組的工作卡審過後會補上導讀。')+'</p>';
+      delete x.reading;
+    }else if(heading&&!works.has(x.id)&&!(p.workGroups??[]).some(g=>g.page?.id===x.id)){
+      // 標題和說明鈕同在 <header> 一列時，提醒放在整列之後，不擠進標題列。
+      const h=x.body.indexOf(heading)+heading.length,open=x.body.lastIndexOf('<header',h),end=x.body.indexOf('</header>',h);
+      const at=open>x.body.lastIndexOf('</header>',h)&&end>=0?end+'</header>'.length:h;
+      x.body=x.body.slice(0,at)+'<p class="track-note">還有 '+hidden.size+' 張工作卡在審核。這頁提到它們的內容可能會變，以已發布的工作卡為準。</p>'+x.body.slice(at);
+    }
+  }
 }
 const e=(s:unknown)=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=(at:string)=>new Date(at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
@@ -129,7 +165,7 @@ export function arrange(p:Plan,pages:Page[],print:boolean){
      .replaceAll('同一批的工作可以同時開工','同批工作可並行，仍須查看各卡的外部條件')
      .replaceAll('class="bf"','class="bf" data-tracking-flow');
  }
- return [dev,ov,questions,log,...others];
+ const all=[dev,ov,questions,log,...others];withhold(p,r,all);return all;
 }
 export function trackingMarkdown(p:Plan,md:string){
  const r=trackings.get(p);if(!r)return md;

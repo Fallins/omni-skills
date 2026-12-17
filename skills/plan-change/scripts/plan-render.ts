@@ -606,20 +606,22 @@ function sharedPlanHref(href?: string): string {
   url.hash = '';
   return url.href;
 }
+/** 規格作者劃掉的字以 ~~…~~ 保留在原文；連結可能落在刪除線中間，所以組完整句才轉換。 */
+const strikeHtml = (html: string) => html.replace(/(?<!~)~~(?!~)([\s\S]+?)(?<!~)~~(?!~)/g, '<del>$1</del>');
 function ruleTextHtml(rule: SpecRule, appendix?: RuleNavigation): string {
-  if (rule.display) return rule.display.map(part => {
+  if (rule.display) return strikeHtml(rule.display.map(part => {
     if ('text' in part) return literal(part.text);
     const { label, href, status, doc, heading } = part.link;
     const target = doc && !status && appendix?.isAppendix(doc) ? referenceTarget(appendix.rules, doc, heading) : undefined;
     return status ? deadLink(label, href ?? '', status) : link(target ? '#' + ledgerSectionId(target) : href ?? '', esc(label));
-  }).join('');
+  }).join(''));
   const value = rule.displayText ?? rule.text;
   // A strong marker around a source heading is typography. Other source and code stay literal.
   const heading = rule.groups?.at(-1)?.title;
   const match = heading && /^(\*\*|__)(.+?)\1([：:]?)$/u.exec(value);
   return match && match[2].replace(/[：:]$/, '') === heading
     ? '<strong>' + esc(match[2]) + '</strong>' + esc(match[3])
-    : literal(value);
+    : strikeHtml(literal(value));
 }
 const changeText = (entry: LedgerEntry) => entry.change || (entry.status === 'remove' ? '移除：' + (entry.now?.text ?? '') : '');
 const currentBehavior = (entry: LedgerEntry) => entry.status === 'add' ? '沒有' : entry.now?.text || '無法確定';
@@ -1657,6 +1659,9 @@ body.lb-open{overflow:hidden}
 }
 .lb-image{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;min-inline-size:0;min-block-size:0;overflow:hidden}
 .lb-image img{display:block;max-inline-size:100%;max-block-size:100%;inline-size:auto;block-size:auto;object-fit:contain;margin:0;border:0}
+.lb-image img{cursor:zoom-in}
+.lightbox.zoomed .lb-image{display:block;overflow:auto;overscroll-behavior:contain}
+.lightbox.zoomed .lb-image img{max-inline-size:none;max-block-size:none;margin-inline:auto;cursor:zoom-out}
 .lightbox.tall .lb-image{display:block;overflow-y:auto;overscroll-behavior:contain}
 .lightbox.tall .lb-image img{max-block-size:none;margin-inline:auto}
 .lb-title{
@@ -1706,6 +1711,15 @@ th:has(>.field-help){white-space:nowrap}
 @media (min-width:901px){.toc-menu>summary{display:none}}
 @media (max-width:900px){.toc:has(.toc-menu){padding:var(--s2) var(--s4)}.toc:has(.toc-menu) .t-ticket,.toc:has(.toc-menu) .t-title{display:inline;margin-right:var(--s2)}.toc-menu{margin-top:var(--s1)}}
 @media (max-width:1100px){.card{grid-template-columns:minmax(0,1fr)}.card figure{position:static;max-width:340px}}
+/* 寬螢幕可收合目錄；窄螢幕沿用上方的目錄選單 */
+.toc-toggle{position:fixed;z-index:30;top:var(--s3);left:calc(var(--nav) - 32px - var(--s3));display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.toc-toggle:hover{background:var(--line);color:var(--ink)}.toc-toggle svg{width:18px;height:18px;display:block}
+.no-js .toc-toggle{display:none}
+@media (min-width:901px){.toc:has(+.toc-toggle) .t-ticket{padding-inline-end:calc(var(--s8) + var(--s3))}
+.toc-collapsed .toc{transform:translateX(-100%);visibility:hidden}.toc-collapsed .toc-toggle{left:var(--s3);background:var(--paper)}
+.toc-collapsed main{margin-inline:auto;max-width:calc(1120px + 2 * var(--s6));padding-inline:calc(var(--s8) + var(--s6))}}
+@media (min-width:901px) and (prefers-reduced-motion:no-preference){.toc-ready .toc{transition:transform .2s ease,visibility .2s}.toc-ready .toc-toggle{transition:left .2s ease}}
+@media (max-width:900px){.toc-toggle{display:none}}
 @media (max-width:900px){.toc{position:static;width:auto;border-right:0;border-bottom:1px solid var(--line)}main{margin-left:0;padding:var(--s6) var(--s4)}}
 `;
 
@@ -1748,6 +1762,7 @@ const LEDGER_MAP_CSS = `
 .rule-section .sm-title,.rule-stats,.sm-record code{overflow-wrap:anywhere}
 @media(max-width:800px){.rule-summary{grid-template-columns:1fr;gap:var(--s1)}.column-titles{display:none}.rule-summary [data-column]::before{content:attr(data-column);display:block;color:var(--muted);font-size:var(--small);font-weight:var(--medium)}.rule-section .sm-open{margin-left:0}.review-body{padding:var(--s2)}.review-media{gap:var(--s1)}.media-column img{max-height:var(--thumb)}}
 `;
+const TOC_TOGGLE = '<button type="button" class="toc-toggle" data-ui="toc-toggle" aria-controls="plan-toc" aria-expanded="true" aria-label="收合目錄" title="收合目錄"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M7.5 3.5v13"/></svg></button>';
 const RESPONSIVE_CSS = `.page{min-width:0;overflow-wrap:anywhere}.page dd{min-width:0}
 .page :is(th,td){min-inline-size:calc(2em + 2 * var(--s2) + var(--hairline))}
 @media(max-width:1024px){.page table:not(.work-changes-table,.work-table){display:block;max-width:100%;overflow-x:auto}
@@ -1759,7 +1774,7 @@ const RESPONSIVE_CSS = `.page{min-width:0;overflow-wrap:anywhere}.page dd{min-wi
 .page .brief-meta{flex-wrap:wrap}
 }`;
 const PRINT_CSS = `
-.toc,.pager{display:none}main{margin:0;padding:0;max-width:none}.page{display:block!important;break-before:page}
+.toc,.toc-toggle,.pager{display:none}main{margin:0;padding:0;max-width:none}.page{display:block!important;break-before:page}
 .card{grid-template-columns:minmax(0,1fr) 260px;gap:var(--s6)}.card figure{position:static}
 details.tip>summary{display:none}.tip-body{position:static;width:auto;box-shadow:none;border:0;padding:0;color:var(--muted)}
 @page{margin:16mm 14mm}
@@ -1783,6 +1798,27 @@ function planPager(): void {
     narrow.addEventListener('change', sizeMenu);
     menu.addEventListener('click', event => {
       if (narrow.matches && (event.target as Element)?.closest('a[href]')) menu.open = false;
+    });
+  }
+  // 目錄收合：記住上次的選擇；沙箱框架不准存時只在這次有效
+  const toggle = document.querySelector<HTMLButtonElement>('.toc-toggle');
+  if (toggle) {
+    const key = 'plan-toc-collapsed';
+    const apply = (collapsed: boolean) => {
+      root.classList.toggle('toc-collapsed', collapsed);
+      const label = collapsed ? '展開目錄' : '收合目錄';
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+      toggle.setAttribute('aria-label', label);
+      toggle.title = label;
+    };
+    let saved = false;
+    try { saved = localStorage.getItem(key) === '1'; } catch { /* 沙箱框架 */ }
+    apply(saved);
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('toc-ready')));
+    toggle.addEventListener('click', () => {
+      const collapsed = !root.classList.contains('toc-collapsed');
+      apply(collapsed);
+      try { localStorage.setItem(key, collapsed ? '1' : '0'); } catch { /* 沙箱框架 */ }
     });
   }
   const pages = Array.from(document.querySelectorAll<HTMLElement>('main > .page'));
@@ -1921,7 +1957,10 @@ function planPager(): void {
   const thumbs = box.querySelector('.lb-thumbs') as HTMLElement;
   let shots: HTMLImageElement[] = [];
   let current = 0;
+  let labels: string[] = [];
   const imageTitle = (img: HTMLImageElement): string => {
+    const label = labels[shots.indexOf(img)];
+    if (label) return label;
     if (img.alt.trim()) return img.alt.trim();
     try {
       const source = new URL(img.currentSrc || img.src);
@@ -1938,8 +1977,25 @@ function planPager(): void {
     box.classList.toggle('tall', img.naturalWidth > 0 && img.naturalHeight > img.naturalWidth * 1.6);
   };
   mainImg.addEventListener('load', () => fitImage(mainImg));
+  // 再點一次看原尺寸（至少放大到 2 倍），點到的位置留在畫面中央；再點回到整張
+  const unzoom = () => {
+    box.classList.remove('zoomed');
+    mainImg.style.removeProperty('width');
+  };
+  mainImg.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (box.classList.contains('zoomed')) return unzoom();
+    const before = mainImg.getBoundingClientRect();
+    const x = (event.clientX - before.left) / before.width, y = (event.clientY - before.top) / before.height;
+    box.classList.add('zoomed');
+    mainImg.style.width = Math.max(mainImg.naturalWidth, before.width * 2) + 'px';
+    const after = mainImg.getBoundingClientRect();
+    viewport.scrollLeft = x * after.width - viewport.clientWidth / 2;
+    viewport.scrollTop = y * after.height - viewport.clientHeight / 2;
+  });
   const render = () => {
     const img = shots[current];
+    unzoom();
     fitImage(img);
     viewport.scrollTop = 0;
     mainImg.src = img.currentSrc || img.src;
@@ -1959,10 +2015,11 @@ function planPager(): void {
       thumbs.scrollLeft += Math.max(0, item.right - strip.right) + Math.min(0, item.left - strip.left);
     }
   };
-  const openBox = (figure: Element, shot: Element) => {
-    shots = Array.from(figure.querySelectorAll<HTMLImageElement>('.shot img'));
-    current = shots.findIndex(img => img.closest('.shot') === shot);
-    if (current < 0) return;
+  const openBox = (images: HTMLImageElement[], index: number, names: string[] = []) => {
+    if (index < 0) return;
+    shots = images;
+    labels = names;
+    current = index;
     thumbs.textContent = '';
     shots.forEach((img, i) => {
       const button = document.createElement('button');
@@ -1973,7 +2030,7 @@ function planPager(): void {
       thumb.src = img.currentSrc || img.src;
       thumb.alt = '';
       const label = document.createElement('span');
-      label.textContent = img.closest('.shot')?.querySelector('.dev')?.textContent ?? '';
+      label.textContent = img.closest('.shot')?.querySelector('.dev')?.textContent ?? labels[i] ?? '';
       button.append(label, thumb);
       button.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -2015,7 +2072,22 @@ function planPager(): void {
   document.addEventListener('click', (event) => {
     const shot = (event.target as Element | null)?.closest?.('.gallery .shot:not(.missing)');
     const figure = shot?.closest('.gallery');
-    if (shot && figure) openBox(figure, shot);
+    if (shot && figure) {
+      const images = Array.from(figure.querySelectorAll<HTMLImageElement>('.shot img'));
+      openBox(images, images.findIndex(img => img.closest('.shot') === shot));
+      return;
+    }
+    // 嵌入頁在 shadow root 裡，事件目標會變成外框，要從路徑找回圖片；同一張卡的圖為一組，裁切過的圖也看完整原圖
+    const picked = (event.composedPath()[0] as Element | undefined)?.closest?.<HTMLElement>('[data-zoom]');
+    if (!picked) return;
+    const group = Array.from((picked.getRootNode() as ShadowRoot).querySelectorAll<HTMLElement>('[data-zoom]'));
+    const images = group.map(el => {
+      if (el instanceof HTMLImageElement) return el;
+      const img = new Image();
+      img.src = /url\(["']?(.*?)["']?\)/.exec(el.style.backgroundImage)?.[1] ?? '';
+      return img;
+    });
+    openBox(images, group.indexOf(picked), group.map(el => el.dataset.zoom ?? ''));
   });
 
 
@@ -2065,7 +2137,7 @@ export function renderHtml(
     const embeds = pages.some((p) => p.groupPage || p.reading);
     const progress = !print && (ledgerMap || (opts.coverage && plan.coverage?.sections));
     const progressKey = JSON.stringify('plan-spec-map:' + plan.ticket).replace(/</g, '\\u003c');
-    const gallery = !print && pages.some(p=>p.body.includes('class="shot"')) ? dialog('reader-gallery','<span class="lb-title" aria-live="polite">圖片</span>',
+    const gallery = !print && pages.some(p=>p.body.includes('class="shot"') || ((p.groupPage || p.reading) && /<img\b|background-image/.test(p.body))) ? dialog('reader-gallery','<span class="lb-title" aria-live="polite">圖片</span>',
       dialogTool('reader-image','‹',{class:'lb-prev','aria-label':'上一張'})+
       '<figure class="lb-main" id="reader-image"><div class="lb-image" tabindex="0"><img alt=""></div></figure>'+
       dialogTool('reader-image','›',{class:'lb-next','aria-label':'下一張'})+'<div class="lb-thumbs"></div>',
@@ -2097,7 +2169,7 @@ export function renderHtml(
 <title>${esc(plan.ticket)}｜${esc(plan.title)}</title>
 <style>${tokenCss}${CSS}${trackings.has(plan)?trackingCss:''}${plan.readingGuide?.length ? READING_CSS : ''}${apiPopup(plan) ? PO_CSS : ''}${reviewVersion(plan) ? PO_REVIEW_CSS + PO_MODEL_CSS : ''}${ledgerMap ? LEDGER_MAP_CSS : ''}
 ${uiCss}${batchFlowCss}${REPORT_FOLD_CSS}${plan.ledger || plan.works.some(w=>w.resourceReview)?workTableCss:''}${plan.po?.development ? DEVELOPMENT_CSS : ''}${RESPONSIVE_CSS}${plan.ledger ? workCardCss : ''}${embeds ? EMBED_CSS : ''}${print ? PRINT_CSS : ''}</style>${headInsert}</head>
-<body><aside class="toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>
+<body><aside class="toc" id="plan-toc"><p class="t-ticket">${esc(plan.ticket)}</p><p class="t-title">${esc(plan.title)}</p>${plan.ledger ? '<details class="toc-menu" open><summary>目錄（'+pages.length+' 頁）</summary>'+nav+'</details>' : nav}</aside>${print ? '' : TOC_TOGGLE}
 <main>
 ${pageHtml}
 </main>
